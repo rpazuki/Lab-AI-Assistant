@@ -77,6 +77,39 @@ describe("BulkImport", () => {
     expect(await screen.findByText("assigned by hand")).toBeInTheDocument();
   });
 
+  it("imports only the files a check matched, keeping the others' rows", async () => {
+    const row = (filename: string, outcome: "matched" | "unmatched" | "imported", detail: string | null = null) => ({
+      filename, outcome, identifiers: [], plan_id: outcome === "unmatched" ? null : "plan-1", work_id: null, asset_id: null, parse_task_id: null, detail,
+    });
+    vi.mocked(api.bulkImport)
+      .mockResolvedValueOnce({
+        dry_run: true,
+        counts: { matched: 1, unmatched: 1 },
+        items: [row("10.1234_a.pdf", "matched"), row("scan.pdf", "unmatched", "no waiting acquisition has these identifiers")],
+      })
+      .mockResolvedValueOnce({ dry_run: false, counts: { imported: 1 }, items: [row("10.1234_a.pdf", "imported")] });
+    const onImported = vi.fn();
+    render(<BulkImport waiting={[WAITING]} onImported={onImported} />);
+    await userEvent.upload(screen.getByLabelText("PDF files"), [pdf("10.1234_a.pdf"), pdf("scan.pdf")]);
+    await userEvent.click(screen.getByRole("button", { name: "Check matches" }));
+
+    const importMatched = await screen.findByRole("button", { name: "Import the 1 matched" });
+    // It needs the attestation, like Import.
+    expect(importMatched).toBeDisabled();
+    expect(screen.getByText("Fill in the attestation to import.")).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(/Attestation/), "Library copy");
+    await userEvent.click(importMatched);
+
+    const [files, form] = vi.mocked(api.bulkImport).mock.calls[1]!;
+    expect(files.map((file) => file.name)).toEqual(["10.1234_a.pdf"]);
+    expect(form).toMatchObject({ dryRun: false, attestation: "Library copy" });
+    expect(await screen.findByText("1 imported, 1 unmatched.")).toBeInTheDocument();
+    expect(onImported).toHaveBeenCalledOnce();
+    // The unmatched file is still listed, now with its hand assignment.
+    expect(screen.getByRole("combobox", { name: "Assign scan.pdf" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Import the/ })).not.toBeInTheDocument();
+  });
+
   it("names the file that did not get through, and why, while the rest go on", async () => {
     const big = new File([new Uint8Array(60 * 1024 * 1024)], "huge-scan.pdf", { type: "application/pdf" });
     const small = pdf("10.1234_a.pdf");

@@ -91,8 +91,9 @@ function failedRow(file: File, detail: string): BulkImportItem {
  * Matching is by DOI, PMID or PMCID in the file name or on the first page, never
  * by title, and a file that could belong to two acquisitions is left for a
  * person. "Check matches" stores nothing; "Import" sends every clear match
- * through the same checks as a single upload. A file that did not match can be
- * assigned to a waiting acquisition by hand, here.
+ * through the same checks as a single upload. After a check, "Import the matched"
+ * sends only the files it matched, and the rest keep their rows. A file that did
+ * not match can be assigned to a waiting acquisition by hand, here.
  */
 export function BulkImport({
   waiting,
@@ -123,16 +124,23 @@ export function BulkImport({
     setError(null);
   }
 
-  async function send(dry: boolean) {
+  /**
+   * Send `chosen` (every file by default). Rows of files not sent are kept as
+   * they were, so importing only the matched leaves the others to assign.
+   */
+  async function send(dry: boolean, chosen: File[] = files) {
+    const kept = (results ?? []).filter(
+      (row) => !chosen.some((file) => file.name === row.filename),
+    );
     setBusy(true);
     setError(null);
     setResults(null);
     const form = { accessBasis, attestation, dryRun: dry };
     const items: BulkImportItem[] = [];
     let done = 0;
-    setProgress({ done, total: files.length });
+    setProgress({ done, total: chosen.length });
     try {
-      for (const batch of batches(files)) {
+      for (const batch of batches(chosen)) {
         try {
           items.push(...(await bulkImport(batch, form)).items);
         } catch (caught) {
@@ -140,7 +148,7 @@ export function BulkImport({
           if (batch.length === 1) {
             items.push(failedRow(batch[0]!, fileFailure(batch[0]!, caught)));
             done += 1;
-            setProgress({ done, total: files.length });
+            setProgress({ done, total: chosen.length });
             continue;
           }
           // Find the file at fault: each on its own, so the others still go through.
@@ -154,7 +162,7 @@ export function BulkImport({
           }
         }
         done += batch.length;
-        setProgress({ done, total: files.length });
+        setProgress({ done, total: chosen.length });
       }
     } catch (caught) {
       // Refused for every file alike (no attestation, signed out, no permission):
@@ -166,9 +174,18 @@ export function BulkImport({
       );
     } finally {
       if (items.length > 0) {
-        setResults(items);
+        // In the order the files were chosen, whichever request answered them.
+        const byName = new Map([...kept, ...items].map((row) => [row.filename, row]));
+        setResults(
+          files.flatMap((file) => {
+            const row = byName.get(file.name);
+            return row ? [row] : [];
+          }),
+        );
         setDryRun(dry);
         if (!dry) onImported();
+      } else if (kept.length > 0) {
+        setResults(kept);
       }
       setProgress(null);
       setBusy(false);
@@ -214,6 +231,10 @@ export function BulkImport({
     searchText: (item) =>
       `${item.filename} ${item.outcome} ${item.identifiers.join(" ")} ${item.detail ?? ""}`,
   });
+  // The files the last check matched, as File objects to send again.
+  const matchedFiles = files.filter((file) =>
+    (results ?? []).some((row) => row.filename === file.name && row.outcome === "matched"),
+  );
   const counts = (results ?? []).reduce<Record<string, number>>((tally, item) => {
     tally[item.outcome] = (tally[item.outcome] ?? 0) + 1;
     return tally;
@@ -274,6 +295,20 @@ export function BulkImport({
           <Button disabled={busy || files.length === 0 || !attestation.trim()} onClick={() => send(false)}>
             {busy ? "Working…" : "Import"}
           </Button>
+          {dryRun && matchedFiles.length > 0 ? (
+            <Button
+              disabled={busy || !attestation.trim()}
+              onClick={() => send(false, matchedFiles)}
+              title="Import only the files the check matched; the others keep their rows"
+            >
+              Import the {matchedFiles.length} matched
+            </Button>
+          ) : null}
+          {dryRun && matchedFiles.length > 0 && !attestation.trim() ? (
+            <span className="self-center text-xs text-muted">
+              Fill in the attestation to import.
+            </span>
+          ) : null}
           {progress ? (
             <span role="status" className="self-center text-xs text-muted">
               {progress.done} of {progress.total} files sent…

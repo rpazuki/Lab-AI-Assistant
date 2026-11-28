@@ -769,7 +769,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
               "Under **Acquisition queue** › **Bulk action**, open **Import many PDFs at once**, and drop the files or choose them.",
               "Fill in the **Access basis** and an **Attestation** that applies to every file.",
               "Select **Check matches** to see what would happen. Nothing is stored yet.",
-              "Select **Import**.",
+              "Select **Import the N matched** to import only the files the check matched, or **Import** to send them all again.",
               "For any file marked unmatched or ambiguous, choose its acquisition from **Assign to a waiting acquisition**.",
             ],
             note: "Naming files after their DOI (with _ instead of /, for example 10.1234_abc.pdf) gives the surest match. A file marked failed as too large is over the server's upload limit (50 MB on the lab server): compress it, or ask the operator to raise the limit.",
