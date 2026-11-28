@@ -21,6 +21,7 @@ plan is reported as ambiguous and left for a person, never guessed.
 from __future__ import annotations
 
 import io
+import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -42,6 +43,8 @@ __all__ = [
     "identifiers_in_name",
     "identifiers_in_text",
 ]
+
+_log = logging.getLogger(__name__)
 
 #: Plans a person is expected to complete.
 WAITING_PLAN_STATES = frozenset({"assisted", "failed"})
@@ -67,6 +70,9 @@ class FileOutcome(StrEnum):
     REJECTED = "rejected"
     #: Matched, and would be imported; only reported by a dry run.
     MATCHED = "matched"
+    #: The server failed on this file, not a check: nothing was stored for it,
+    #: and the rest of the batch went on.
+    FAILED = "failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,15 +211,35 @@ class BulkImportService:
         claimed: set[UUID] = set()
         results: list[FileResult] = []
         for item in files:
-            result = await self._one(
-                actor,
-                item,
-                index=index,
-                claimed=claimed,
-                access_basis=access_basis,
-                attestation=attestation,
-                dry_run=dry_run,
-            )
+            try:
+                result = await self._one(
+                    actor,
+                    item,
+                    index=index,
+                    claimed=claimed,
+                    access_basis=access_basis,
+                    attestation=attestation,
+                    dry_run=dry_run,
+                )
+            except Exception as exc:  # one file's fault must not sink the batch
+                # Before this, an unexpected error on one file failed the whole
+                # request with no word of which file. The checks' own refusals are
+                # `rejected` already; this is everything else, logged in full.
+                _log.error(
+                    "bulk import: %s failed (%s)",
+                    item.filename,
+                    type(exc).__name__,
+                    exc_info=exc,
+                )
+                result = FileResult(
+                    item.filename,
+                    FileOutcome.FAILED,
+                    detail=(
+                        f"the server failed on this file ({type(exc).__name__}); nothing was "
+                        "stored for it. The API log has the details: try it again on its own, "
+                        "or upload it to its acquisition by hand"
+                    ),
+                )
             results.append(result)
         return results
 

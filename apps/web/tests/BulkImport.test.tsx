@@ -2,7 +2,8 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { BulkImport } from "@/components/BulkImport";
+import { BulkImport, batches } from "@/components/BulkImport";
+import { ApiError } from "@/lib/api";
 import type { AcquisitionPlan } from "@/types";
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -74,5 +75,104 @@ describe("BulkImport", () => {
       expect.objectContaining({ manifestationId: "man-2", attestation: "Library copy" }),
     );
     expect(await screen.findByText("assigned by hand")).toBeInTheDocument();
+  });
+
+  it("names the file that did not get through, and why, while the rest go on", async () => {
+    const big = new File([new Uint8Array(60 * 1024 * 1024)], "huge-scan.pdf", { type: "application/pdf" });
+    const small = pdf("10.1234_a.pdf");
+    vi.mocked(api.bulkImport).mockImplementation(async (batch) => {
+      if (batch.some((file) => file.name === "huge-scan.pdf")) {
+        throw new ApiError({
+          type: "about:blank",
+          title: "bulk import failed",
+          status: 413,
+          detail: "The upload is larger than the server's gateway accepts in one request.",
+          error_class: "too_large",
+        });
+      }
+      return {
+        dry_run: true,
+        counts: { matched: 1 },
+        items: [
+          { filename: "10.1234_a.pdf", outcome: "matched", identifiers: ["doi:10.1234/a"], plan_id: "plan-1", work_id: "w1", asset_id: null, parse_task_id: null, detail: null },
+        ],
+      };
+    });
+    render(<BulkImport waiting={[WAITING]} onImported={vi.fn()} />);
+    await userEvent.upload(screen.getByLabelText("PDF files"), [small, big]);
+    await userEvent.click(screen.getByRole("button", { name: "Check matches" }));
+
+    expect(await screen.findByText(/1 file could not be checked/)).toBeInTheDocument();
+    expect(screen.getByText(/This file is 60.0 MB, more than the server's gateway accepts/)).toBeInTheDocument();
+    expect(screen.getByText("huge-scan.pdf")).toBeInTheDocument();
+    expect(screen.getByText("Nothing was stored. 1 matched, 1 failed.")).toBeInTheDocument();
+    // The big file went in a request of its own: the small one was never held back.
+    expect(vi.mocked(api.bulkImport).mock.calls.map((call) => call[0].map((f) => f.name))).toEqual([
+      ["10.1234_a.pdf"],
+      ["huge-scan.pdf"],
+    ]);
+  });
+
+  it("finds the failing file inside a refused batch by trying each alone", async () => {
+    vi.mocked(api.bulkImport).mockImplementation(async (batch) => {
+      if (batch.some((file) => file.name === "broken.pdf")) {
+        throw new ApiError({
+          type: "about:blank",
+          title: "bulk import failed",
+          status: 500,
+          detail: "The server failed unexpectedly while handling this request. It is in the API log under reference abc123.",
+          error_class: "internal",
+        });
+      }
+      return {
+        dry_run: true,
+        counts: { unmatched: batch.length },
+        items: batch.map((file) => ({
+          filename: file.name, outcome: "unmatched" as const, identifiers: [], plan_id: null, work_id: null, asset_id: null, parse_task_id: null, detail: "no DOI, PMID or PMCID in the file name or first page",
+        })),
+      };
+    });
+    render(<BulkImport waiting={[WAITING]} onImported={vi.fn()} />);
+    await userEvent.upload(screen.getByLabelText("PDF files"), [pdf("a.pdf"), pdf("broken.pdf"), pdf("c.pdf")]);
+    await userEvent.click(screen.getByRole("button", { name: "Check matches" }));
+
+    expect(await screen.findByText(/reference abc123/)).toBeInTheDocument();
+    expect(screen.getByText("Nothing was stored. 2 unmatched, 1 failed.")).toBeInTheDocument();
+    // One refused request of three, then each file alone.
+    expect(api.bulkImport).toHaveBeenCalledTimes(4);
+  });
+
+  it("says once why the whole request was refused", async () => {
+    vi.mocked(api.bulkImport).mockRejectedValue(
+      new ApiError({
+        type: "about:blank",
+        title: "bulk import failed",
+        status: 403,
+        detail: "you may not upload assets in this workspace",
+        error_class: "policy_blocked",
+      }),
+    );
+    render(<BulkImport waiting={[WAITING]} onImported={vi.fn()} />);
+    await userEvent.upload(screen.getByLabelText("PDF files"), [pdf("a.pdf"), pdf("b.pdf")]);
+    await userEvent.click(screen.getByRole("button", { name: "Check matches" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("you may not upload assets in this workspace");
+    // Not retried file by file: the refusal is the same for every file.
+    expect(api.bulkImport).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("batches", () => {
+  const sized = (name: string, megabytes: number) =>
+    ({ name, size: megabytes * 1024 * 1024 }) as File;
+
+  it("splits by size as well as by count, and keeps the order", () => {
+    const files = [sized("a", 15), sized("b", 15), sized("c", 15), sized("d", 70), sized("e", 1)];
+    expect(batches(files).map((batch) => batch.map((file) => file.name))).toEqual([
+      ["a", "b"],
+      ["c"],
+      ["d"],
+      ["e"],
+    ]);
+    expect(batches([sized("a", 1), sized("b", 1), sized("c", 1)], 2).map((b) => b.length)).toEqual([2, 1]);
   });
 });

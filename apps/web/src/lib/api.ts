@@ -777,7 +777,7 @@ export async function assistedUpload(
 /** One file's fate in a bulk import. */
 export interface BulkImportItem {
   filename: string;
-  outcome: "imported" | "blocked" | "unmatched" | "ambiguous" | "rejected" | "matched";
+  outcome: "imported" | "blocked" | "unmatched" | "ambiguous" | "rejected" | "matched" | "failed";
   identifiers: string[];
   plan_id: string | null;
   work_id: string | null;
@@ -806,11 +806,25 @@ export async function bulkImport(
       type: "about:blank",
       title: "bulk import failed",
       status: response.status,
-      detail: problem.detail ?? "the batch was not accepted",
-      error_class: problem.error_class ?? "internal",
+      detail: problem.detail ?? refusalWithoutDetail(response.status),
+      error_class: problem.error_class ?? (response.status === 413 ? "too_large" : "internal"),
     });
   }
   return response.json();
+}
+
+/**
+ * Why an upload was refused when the answer carried no explanation: it came
+ * from the gateway in front of the API (its own HTML page), not from the API.
+ */
+export function refusalWithoutDetail(status: number): string {
+  if (status === 413) {
+    return "The upload is larger than the server's gateway accepts in one request.";
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return "The gateway got no answer from the API in time; it may be busy or restarting.";
+  }
+  return `The server refused the upload (HTTP ${status}) without saying why.`;
 }
 
 // ── review ────────────────────────────────────────────────────────────────

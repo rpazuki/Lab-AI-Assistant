@@ -2269,3 +2269,23 @@ class TestInvitationEmail:
         assert (
             await client.put("/api/v1/invitation-email", json={}, headers=_auth(researcher))
         ).status_code == 403
+
+
+async def test_an_unexpected_error_answers_a_problem_with_a_reference(api) -> None:
+    """A crash used to answer plain text, which the web client could not read: a
+    failed PDF batch showed only "the batch was not accepted"."""
+    app = api["app"]
+
+    @app.get("/api/v1/_test_crash")
+    async def crash() -> None:
+        raise RuntimeError("boom")
+
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://api.invalid") as client:
+        response = await client.get("/api/v1/_test_crash", headers={"x-request-id": "ref-42"})
+    assert response.status_code == 500
+    assert response.headers["content-type"].startswith("application/problem+json")
+    problem = response.json()
+    assert problem["error_class"] == "internal"
+    assert "ref-42" in problem["detail"]
+    assert "boom" not in problem["detail"]

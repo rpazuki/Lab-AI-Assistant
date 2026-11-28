@@ -150,7 +150,8 @@
       "unmatched": "No waiting paper matches it. Assign it by hand.",
       "ambiguous": "It could belong to more than one waiting paper. Assign it by hand.",
       "blocked": "Stored, but it did not pass the malware scan. A steward must resolve it before it is used.",
-      "rejected": "Matched, but refused by a check: rights, integrity, identity, size or file type."
+      "rejected": "Matched, but refused by a check: rights, integrity, identity, size or file type.",
+      "failed": "Not checked: the upload did not get through (too large for the server, or the server failed on it). The detail says why. Nothing was stored for it."
     }
   },
   "claim_validation": {

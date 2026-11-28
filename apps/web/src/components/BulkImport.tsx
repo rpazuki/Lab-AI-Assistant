@@ -5,12 +5,85 @@ import { useState } from "react";
 import { PanelFrame } from "@/components/ui/CollapsiblePanel";
 import { Alert, Button, Field, Input, StateChip } from "@/components/ui/primitives";
 import { SortHeader, TableSearch } from "@/components/ui/table";
-import { assistedUpload, bulkImport, type BulkImportItem } from "@/lib/api";
+import { ApiError, assistedUpload, bulkImport, type BulkImportItem } from "@/lib/api";
 import { useTable } from "@/lib/useTable";
 import type { AcquisitionPlan } from "@/types";
 
 /** Files the API accepts in one request; a bigger drop is sent in turns. */
 const BATCH = 200;
+/**
+ * Bytes sent in one request. The gateway in front of the API refuses a larger
+ * request outright (50 MB on the lab server), with a page of its own the client
+ * cannot read, so a drop is split by size as well as by count, leaving room for
+ * the form around the files.
+ */
+const REQUEST_BYTES = 40 * 1024 * 1024;
+
+/** The drop in requests: in order, each under both limits; a big file goes alone. */
+export function batches(files: File[], maxFiles = BATCH, maxBytes = REQUEST_BYTES): File[][] {
+  const out: File[][] = [];
+  let current: File[] = [];
+  let bytes = 0;
+  for (const file of files) {
+    if (current.length > 0 && (current.length >= maxFiles || bytes + file.size > maxBytes)) {
+      out.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(file);
+    bytes += file.size;
+  }
+  if (current.length > 0) out.push(current);
+  return out;
+}
+
+function megabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * Whether a refused request may be one file's fault, so trying its files one at
+ * a time finds which. Too large, a server or gateway failure, or a dropped
+ * connection (a gateway often cuts an oversized upload off mid-send) may be; a
+ * refusal of the whole request, such as a missing attestation, an expired
+ * session or a missing permission, is the same for every file and is not.
+ */
+function mayBeOneFile(caught: unknown): boolean {
+  if (!(caught instanceof ApiError)) return true;
+  return caught.status === 413 || caught.status >= 500;
+}
+
+/** Why one file did not get through, in words that say what to do. */
+function fileFailure(file: File, caught: unknown): string {
+  const size = megabytes(file.size);
+  if (caught instanceof ApiError && caught.status === 413) {
+    return (
+      `This file is ${size}, more than the server's gateway accepts in one upload. ` +
+      "Compress the PDF, or ask the operator to raise the gateway's upload limit."
+    );
+  }
+  if (!(caught instanceof ApiError)) {
+    const reason = caught instanceof Error ? caught.message : String(caught);
+    return (
+      `The upload did not get through (${reason}). If the connection is fine, this ` +
+      `${size} file may be over the gateway's upload limit.`
+    );
+  }
+  return caught.message;
+}
+
+function failedRow(file: File, detail: string): BulkImportItem {
+  return {
+    filename: file.name,
+    outcome: "failed",
+    identifiers: [],
+    plan_id: null,
+    work_id: null,
+    asset_id: null,
+    parse_task_id: null,
+    detail,
+  };
+}
 
 /**
  * Drop many PDFs; each is matched to the acquisition waiting for it.
@@ -39,6 +112,7 @@ export function BulkImport({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
 
   function choose(list: FileList | null) {
     const pdfs = Array.from(list ?? []).filter(
@@ -52,22 +126,51 @@ export function BulkImport({
   async function send(dry: boolean) {
     setBusy(true);
     setError(null);
+    setResults(null);
+    const form = { accessBasis, attestation, dryRun: dry };
+    const items: BulkImportItem[] = [];
+    let done = 0;
+    setProgress({ done, total: files.length });
     try {
-      const items: BulkImportItem[] = [];
-      for (let start = 0; start < files.length; start += BATCH) {
-        const answer = await bulkImport(files.slice(start, start + BATCH), {
-          accessBasis,
-          attestation,
-          dryRun: dry,
-        });
-        items.push(...answer.items);
+      for (const batch of batches(files)) {
+        try {
+          items.push(...(await bulkImport(batch, form)).items);
+        } catch (caught) {
+          if (!mayBeOneFile(caught)) throw caught;
+          if (batch.length === 1) {
+            items.push(failedRow(batch[0]!, fileFailure(batch[0]!, caught)));
+            done += 1;
+            setProgress({ done, total: files.length });
+            continue;
+          }
+          // Find the file at fault: each on its own, so the others still go through.
+          for (const file of batch) {
+            try {
+              items.push(...(await bulkImport([file], form)).items);
+            } catch (alone) {
+              if (!mayBeOneFile(alone)) throw alone;
+              items.push(failedRow(file, fileFailure(file, alone)));
+            }
+          }
+        }
+        done += batch.length;
+        setProgress({ done, total: files.length });
       }
-      setResults(items);
-      setDryRun(dry);
-      if (!dry) onImported();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "the batch was not accepted");
+      // Refused for every file alike (no attestation, signed out, no permission):
+      // say why once, and keep whatever the earlier requests answered.
+      setError(
+        `${caught instanceof Error ? caught.message : String(caught)}${
+          done > 0 ? ` The first ${done} file${done === 1 ? " was" : "s were"} sent before this.` : ""
+        }`,
+      );
     } finally {
+      if (items.length > 0) {
+        setResults(items);
+        setDryRun(dry);
+        if (!dry) onImported();
+      }
+      setProgress(null);
       setBusy(false);
     }
   }
@@ -171,10 +274,22 @@ export function BulkImport({
           <Button disabled={busy || files.length === 0 || !attestation.trim()} onClick={() => send(false)}>
             {busy ? "Working…" : "Import"}
           </Button>
+          {progress ? (
+            <span role="status" className="self-center text-xs text-muted">
+              {progress.done} of {progress.total} files sent…
+            </span>
+          ) : null}
         </div>
         {error ? (
           <Alert tone="danger" role="alert">
             {error}
+          </Alert>
+        ) : null}
+        {counts.failed ? (
+          <Alert tone="warning" role="alert">
+            {counts.failed} file{counts.failed === 1 ? "" : "s"} could not be checked, so nothing
+            was stored for {counts.failed === 1 ? "it" : "them"}. Each row marked failed says why;
+            the rest of the batch went through.
           </Alert>
         ) : null}
         {results ? (

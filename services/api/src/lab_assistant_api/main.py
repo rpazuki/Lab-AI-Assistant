@@ -104,6 +104,40 @@ def create_app(
             media_type="application/problem+json",
         )
 
+    @app.exception_handler(Exception)
+    async def unexpected_error_handler(request: Request, exc: Exception) -> JSONResponse:
+        """Anything else, said in the problem format the web client reads.
+
+        Without this an unexpected error answered a plain-text "Internal Server
+        Error" the client could not parse, so the page could say only that the
+        request failed. The reference ties what the person sees to the log line;
+        the error itself stays in the log, never in the answer.
+        """
+        reference = request.headers.get("x-request-id") or uuid.uuid4().hex
+        logger.error(
+            "api.unexpected_error",
+            path=request.url.path,
+            reference=reference,
+            error_class=type(exc).__name__,
+            exc_info=exc,
+        )
+        problem = ProblemDetails(
+            type="https://lab-ai-assistant.invalid/problems/internal",
+            title="internal error",
+            status=500,
+            detail=(
+                "The server failed unexpectedly while handling this request. It is in the "
+                f"API log under reference {reference}."
+            ),
+            error_class="internal",  # type: ignore[arg-type]
+            instance=str(request.url.path),
+        )
+        return JSONResponse(
+            status_code=500,
+            content=problem.model_dump(mode="json"),
+            media_type="application/problem+json",
+        )
+
     @app.exception_handler(AssertionError)
     async def isolation_error_handler(request: Request, exc: AssertionError) -> JSONResponse:
         """A workspace-scope assertion is a bug, and it must never leak detail."""

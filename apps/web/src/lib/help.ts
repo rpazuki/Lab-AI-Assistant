@@ -759,7 +759,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         title: "Importing many PDFs",
         about: [
           "When you have many papers as PDFs, drop them together. Each file is matched to the acquisition waiting for it by a DOI, PMID or PMCID in its file name or on its first page — never by title — and imported through the same checks as a single upload.",
-          "A file that matches nothing, or could belong to more than one paper, is listed for you to assign by hand.",
+          "A file that matches nothing, or could belong to more than one paper, is listed for you to assign by hand. The files are sent a few at a time, so a large drop is fine; a file that does not get through (too large for the server, or the server failed on it) is marked **failed** with the reason, and the rest carry on.",
         ],
         howTos: [
           {
@@ -772,7 +772,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
               "Select **Import**.",
               "For any file marked unmatched or ambiguous, choose its acquisition from **Assign to a waiting acquisition**.",
             ],
-            note: "Naming files after their DOI (with _ instead of /, for example 10.1234_abc.pdf) gives the surest match.",
+            note: "Naming files after their DOI (with _ instead of /, for example 10.1234_abc.pdf) gives the surest match. A file marked failed as too large is over the server's upload limit (50 MB on the lab server): compress it, or ask the operator to raise the limit.",
           },
         ],
       },

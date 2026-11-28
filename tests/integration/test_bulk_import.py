@@ -238,3 +238,35 @@ async def _work_of(harness, actor, plan_id: UUID) -> UUID:
         plan = await uow.assets.get_plan(actor.workspace_id, plan_id)
     assert plan is not None
     return plan.work_id
+
+
+class TestOneFileFailing:
+    async def test_an_unexpected_error_fails_that_file_and_not_the_batch(
+        self, seeded, monkeypatch
+    ) -> None:
+        """Before, one file's unexpected error failed the whole request, unnamed."""
+        harness, actor, plans = seeded
+        service = BulkImportService(harness.context, harness.orchestrator)
+        real_one = service._one
+
+        async def one(actor, item, **kwargs):
+            if item.filename == "broken.pdf":
+                raise RuntimeError("the PDF reader crashed")
+            return await real_one(actor, item, **kwargs)
+
+        monkeypatch.setattr(service, "_one", one)
+        results = await service.run(
+            actor,
+            files=[
+                BulkFile("broken.pdf", b"%PDF-1.7"),
+                BulkFile("10.1234_waiting.one.pdf", b"%PDF-1.7"),
+            ],
+            access_basis="institutional_subscription_copy",
+            attestation="",
+            dry_run=True,
+        )
+        broken, good = results
+        assert broken.outcome is FileOutcome.FAILED
+        assert "RuntimeError" in (broken.detail or "") and "nothing was stored" in broken.detail
+        assert good.outcome is FileOutcome.MATCHED
+        assert good.plan_id == plans["10.1234/waiting.one"]
