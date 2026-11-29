@@ -18,11 +18,13 @@ from lab_assistant.evaluation.benchmarks import Benchmark
 from lab_assistant.evaluation.metrics import (
     citation_validity,
     faithfulness_proxy,
+    ndcg_at_k,
+    recall_at_k,
     retrieval_scores,
     unsupported_numbers,
 )
 
-__all__ = ["EvaluationRun", "EvaluationRunner"]
+__all__ = ["THRESHOLD_METRICS", "EvaluationRun", "EvaluationRunner"]
 
 #: A citation handle as the answer writes it. Same shape the chat service extracts.
 _HANDLE = re.compile(r"\[E[0-9a-f]{10}\]")
@@ -69,9 +71,17 @@ class EvaluationRunner:
         release_id: UUID,
         k: int | None = None,
     ) -> EvaluationRun:
-        """Retrieval benchmark against one release."""
+        """Retrieval benchmark against one release.
+
+        ``recall@k`` and ``ndcg@k`` are reported at the depth Ask uses (the
+        installation's ``retrieval_final_top_k``), and at every other depth a
+        threshold names: a benchmark asking for ``recall@5`` is measured at 5,
+        whatever Ask's depth is, instead of naming a number no run reports.
+        """
         context = self._context
-        top_k = k or context.settings.retrieval_final_top_k
+        default_k = k or context.settings.retrieval_final_top_k
+        depths = sorted({default_k, *_threshold_depths(benchmark.thresholds)})
+        top_k = max(depths)
         run = EvaluationRun(
             benchmark_key=benchmark.logical_key,
             benchmark_checksum=benchmark.checksum,
@@ -81,6 +91,8 @@ class EvaluationRunner:
         mrrs: list[float] = []
         ndcgs: list[float] = []
         citation_ready: list[float] = []
+        # recall@n and ndcg@n for each extra depth a threshold names.
+        at_depth: dict[str, list[float]] = {}
 
         for case in benchmark.cases:
             if not case.question:
@@ -109,6 +121,15 @@ class EvaluationRunner:
             recalls.append(scores.recall_at_k)
             mrrs.append(scores.mrr)
             ndcgs.append(scores.ndcg_at_k)
+            for depth in depths:
+                if depth == top_k:
+                    continue
+                at_depth.setdefault(f"recall@{depth}", []).append(
+                    recall_at_k(retrieved_keys, case.relevant, depth)
+                )
+                at_depth.setdefault(f"ndcg@{depth}", []).append(
+                    ndcg_at_k(retrieved_keys, case.relevant, depth)
+                )
             citation_ready.append(scores.citation_ready_rate)
             run.per_case.append(
                 {
@@ -126,16 +147,9 @@ class EvaluationRunner:
             "citation_ready_rate": _mean(citation_ready),
             "cases": len(run.per_case),
         }
-        for name, threshold in benchmark.thresholds.items():
-            measured = run.metrics.get(name)
-            if measured is None:
-                continue
-            passed = measured >= threshold
-            run.gates[f"retrieval:{name}"] = passed
-            if not passed:
-                run.failures.append(
-                    f"{name} measured {measured:.4f} below threshold {threshold:.4f}"
-                )
+        for name, values in at_depth.items():
+            run.metrics[name] = _mean(values)
+        _check_thresholds(run, benchmark, "retrieval")
         run.gates.setdefault("retrieval:cases_executed", bool(run.per_case))
         return run
 
@@ -204,16 +218,7 @@ class EvaluationRunner:
         run.gates["generation:no_unsupported_citations"] = all(
             not case["unsupported"] for case in run.per_case
         )
-        for name, threshold in benchmark.thresholds.items():
-            measured = run.metrics.get(name)
-            if measured is None:
-                continue
-            passed = measured >= threshold
-            run.gates[f"generation:{name}"] = passed
-            if not passed:
-                run.failures.append(
-                    f"{name} measured {measured:.4f} below threshold {threshold:.4f}"
-                )
+        _check_thresholds(run, benchmark, "generation")
         return run
 
     async def run_policy_probes(
@@ -263,3 +268,47 @@ class EvaluationRunner:
 
 def _mean(values: list[float]) -> float:
     return round(sum(values) / len(values), 4) if values else 0.0
+
+
+_DEPTH_METRIC = re.compile(r"^(recall|ndcg)@(\d{1,3})$")
+
+#: What a benchmark of each kind can name in its thresholds, besides recall@n and
+#: ndcg@n. ``cases`` is a count, not a score, so it is not a threshold.
+THRESHOLD_METRICS: dict[str, tuple[str, ...]] = {
+    "retrieval": ("mrr", "citation_ready_rate"),
+    "generation": ("citation_validity", "faithfulness_proxy"),
+    "policy": (),
+}
+
+
+def _threshold_depths(thresholds: dict[str, float]) -> set[int]:
+    """The depths that ``recall@n`` and ``ndcg@n`` thresholds name."""
+    depths = set()
+    for name in thresholds:
+        match = _DEPTH_METRIC.match(name.strip())
+        if match and int(match.group(2)) > 0:
+            depths.add(int(match.group(2)))
+    return depths
+
+
+def _check_thresholds(run: EvaluationRun, benchmark: Benchmark, suite: str) -> None:
+    """Each threshold against what the run measured.
+
+    A threshold naming something the run did not measure fails, and says so. It
+    used to be skipped, which read as a pass: ``recall@5`` on an installation
+    whose Ask uses 8 passages was never checked at all.
+    """
+    for name, threshold in benchmark.thresholds.items():
+        measured = run.metrics.get(name)
+        if measured is None or name == "cases":
+            run.gates[f"{suite}:{name}"] = False
+            measurable = sorted(key for key in run.metrics if key != "cases")
+            run.failures.append(
+                f"{name} is not something a {suite} run measures; it measures "
+                f"{', '.join(measurable)}"
+            )
+            continue
+        passed = measured >= threshold
+        run.gates[f"{suite}:{name}"] = passed
+        if not passed:
+            run.failures.append(f"{name} measured {measured:.4f} below threshold {threshold:.4f}")

@@ -1042,7 +1042,22 @@ class SearchIndex(Protocol):
         query: str,
         top_k: int,
         work_ids: Sequence[UUID] | None = None,
-    ) -> list[dict[str, Any]]: ...
+        phrases: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Passages holding the query's words, best first.
+
+        With ``phrases`` the query is read as a person types into a search box: a
+        "quoted phrase" must appear as written, ``or`` joins alternatives, and
+        ``-word`` leaves a word out. Without it, every word must appear.
+        """
+        ...
+
+    async def get_chunk(
+        self, workspace_id: UUID, release_id: UUID, chunk_key: str
+    ) -> dict[str, Any] | None:
+        """One passage of a release by its key, or ``None``."""
+        ...
+
     async def vector_search(
         self,
         workspace_id: UUID,

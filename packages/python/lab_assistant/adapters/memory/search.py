@@ -116,14 +116,21 @@ class MemorySearchIndex:
         query: str,
         top_k: int,
         work_ids: Sequence[UUID] | None = None,
+        phrases: bool = False,
     ) -> list[dict[str, Any]]:
+        from lab_assistant.adapters.db.search import split_phrases
+
         allowed = {str(work_id) for work_id in work_ids} if work_ids is not None else None
+        quoted, _rest = split_phrases(query) if phrases else ([], query)
         query_tokens = set(_tokenise(query))
         if not query_tokens:
             return []
         scored: list[tuple[float, str, dict[str, Any]]] = []
         for key, row in self.chunks[(workspace_id, release_id)].items():
             if allowed is not None and row.get("work_id") not in allowed:
+                continue
+            flat = " ".join(str(row["content"]).lower().split())
+            if any(phrase not in flat for phrase in quoted):
                 continue
             tokens = _tokenise(row["content"])
             if not tokens:
@@ -185,6 +192,12 @@ class MemorySearchIndex:
             and (subject is None or str(row.get("subject") or "").casefold() == subject.casefold())
         ]
         return [dict(row) for row in selected[:top_k]]
+
+    async def get_chunk(
+        self, workspace_id: UUID, release_id: UUID, chunk_key: str
+    ) -> dict[str, Any] | None:
+        row = self.chunks[(workspace_id, release_id)].get(chunk_key)
+        return dict(row) if row is not None else None
 
     async def list_chunks(
         self,

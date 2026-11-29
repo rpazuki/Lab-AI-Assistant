@@ -116,6 +116,7 @@ parsing, extraction, review, releases, and export. There is nothing to redirect;
 | `/runs/{id}/release-gate`, `/runs/{id}/release-decision` | — | **retired**: evaluation never blocks publishing; a run's result informs the approver |
 | (rated Ask answers) | `GET /api/v1/evaluation/feedback` | rated answers with their questions and cited papers, for writing benchmark cases |
 | (finding papers for a case) | `GET /api/v1/evaluation/papers` | by title words or identifier; describes a case's existing entries with `ref` |
+| (what thresholds can name) | `GET /api/v1/evaluation/metrics` | metric names by kind, and the installation's retrieval depth |
 | `/results/{id}/assignments`, `/runs/{id}/review-tasks`, `/reviews…`, `/assignments/{id}/review` | `POST/GET /api/v1/evaluation/runs/{id}/reviews`, `GET /evaluation/reviews/mine`, `PUT /evaluation/reviews/{id}` | same review form; sampled cases of a generation run are shared among reviewers |
 | `/runs/{id}/reviews/export`, `/runs/import-report` | — | **retired**: reviews are summarised per run in the API; a report file is not a second source of truth |
 

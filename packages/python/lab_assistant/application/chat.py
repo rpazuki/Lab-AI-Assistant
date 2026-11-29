@@ -18,7 +18,7 @@ from typing import Any
 from uuid import UUID
 
 from lab_assistant.application.context import ActorContext, ServiceContext
-from lab_assistant.application.passage_place import place_of
+from lab_assistant.application.passage_place import passage_nodes, place_of
 from lab_assistant.application.retrieval import RetrievalService
 from lab_assistant.application.usage import UsageService
 from lab_assistant.contracts.errors import NotFound, PolicyDenied
@@ -634,34 +634,7 @@ class ChatService:
         from lab_assistant.application.parsing import ParsingService
 
         document = await ParsingService(context).load_document(actor.workspace_id, rendition)
-        nodes: list[dict[str, Any]] = []
-        for node_id in node_ids:
-            text = document.text_of(node_id)
-            if text is None:
-                continue
-            node = document.node_by_id(node_id)
-            cell = document.cell_by_id(node_id) if node is None else None
-            coordinates = (
-                node.coordinates if node is not None else (cell.coordinates if cell else None)
-            )
-            nodes.append(
-                {
-                    "node_id": node_id,
-                    "text": text,
-                    "kind": node.kind.value if node is not None else "cell",
-                    "locator": (
-                        {
-                            key: value
-                            for key, value in coordinates.model_dump(mode="json").items()
-                            if value is not None
-                        }
-                        if coordinates is not None
-                        else {}
-                    ),
-                    "row": cell.row if cell is not None else None,
-                    "column": cell.column if cell is not None else None,
-                }
-            )
+        nodes = passage_nodes(document, node_ids)
         if not nodes:
             return {
                 "handle": citation.handle,

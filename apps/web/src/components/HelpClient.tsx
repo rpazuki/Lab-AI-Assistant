@@ -290,6 +290,19 @@ export function HelpArticle({ topic }: { topic: HelpTopic }) {
                 <Guide key={howTo.title} howTo={howTo} />
               ))}
             </div>
+            {section.terms?.length ? (
+              <div className="max-w-3xl space-y-3">
+                <h3 className="text-pretitle font-semibold uppercase tracking-wider text-muted">Terms</h3>
+                <dl className="divide-y divide-border rounded-card border border-border bg-surface">
+                  {section.terms.map((item) => (
+                    <div key={item.term} className="grid gap-1 px-4 py-2.5 sm:grid-cols-[14rem_minmax(0,1fr)] sm:gap-4">
+                      <dt className="font-mono text-xs font-medium text-heading">{item.term}</dt>
+                      <dd className="text-sm text-ink">{item.meaning}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            ) : null}
             {section.statuses?.length ? (
               <div className="max-w-3xl space-y-3">
                 <h3 className="text-pretitle font-semibold uppercase tracking-wider text-muted">Statuses</h3>

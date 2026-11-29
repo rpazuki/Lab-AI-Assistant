@@ -209,6 +209,18 @@ class SearchRequest(BaseModel):
     top_k: int | None = Field(default=None, ge=1, le=50)
     release_id: UUID | None = None
     alias: str = "current"
+    #: Read the query as a search box does: "quoted phrases", or, -word.
+    phrases: bool = True
+    #: How passages are found: by their words, by their meaning, or both.
+    match: Literal["both", "words", "meaning"] = "both"
+
+
+class PassageRequest(BaseModel):
+    """A search result to open in its paper, by the passage key search returned."""
+
+    passage: str = Field(min_length=1, max_length=200)
+    release_id: UUID | None = None
+    alias: str = "current"
 
 
 class ScopeRequest(BaseModel):
@@ -947,15 +959,40 @@ async def add_feedback(
 async def search(
     actor: CurrentActor, container: Container, payload: SearchRequest = Body(...)
 ) -> dict[str, Any]:
+    """Passages that answer a query, with their papers, and no model involved.
+
+    The retrieval Ask uses, the same access rules and release, stopped before
+    generation: nothing is sent to a model, nothing is stored, no allowance is
+    used. Each result says how it was found (its words, its meaning, or both).
+    """
+    from lab_assistant.application.chat import _release_label, source_payload
+
+    actor.require(Capability.SEARCH)
     result = await RetrievalService(container.context).retrieve(
         actor,
         query=payload.query,
         release_id=payload.release_id,
         alias=payload.alias,
         top_k=payload.top_k,
+        phrases=payload.phrases,
+        match=payload.match,
     )
+    async with container.context.uow_factory() as uow:
+        label = await _release_label(uow, actor.workspace_id, result.plan.release_id)
+
+    def item(block) -> dict[str, Any]:
+        provenance = result.handle_index[block.handle]
+        key = provenance["chunk_key"]
+        return {
+            **source_payload(block, provenance),
+            "passage": key,
+            "score": result.scores.get(key),
+            "found_by": list(result.found_by.get(key, ())),
+        }
+
     return {
         "release_id": str(result.plan.release_id),
+        "release_label": label,
         "classification": result.plan.classification,
         "retrieval_profile_version": result.plan.profile_version,
         "candidates_considered": result.candidate_count,
@@ -966,22 +1003,20 @@ async def search(
             result.denied_count if actor.has(Capability.MANAGE_RELEASE) else None
         ),
         "results_filtered": result.denied_count > 0,
-        "results": [
-            {
-                "handle": block.handle,
-                "text": block.text,
-                "title": block.work_title,
-                "year": block.work_year,
-                "source_label": block.source_label,
-                "locator": block.locator,
-                "display_restricted": block.display_restricted,
-                "score": result.scores.get(result.handle_index[block.handle]["chunk_key"], None),
-                "work_id": result.handle_index[block.handle]["work_id"],
-            }
-            for block in result.evidence
-        ],
+        "results": [item(block) for block in result.evidence],
         "claims": result.claims,
     }
+
+
+@router.post("/search/context", dependencies=[requires(InstallationCapability.SERVE_CORPUS)])
+async def search_context(
+    actor: CurrentActor, container: Container, payload: PassageRequest = Body(...)
+) -> dict[str, Any]:
+    """A search result in its paper: its paragraph, and where in the paper it is."""
+    actor.require(Capability.SEARCH)
+    return await RetrievalService(container.context).open_passage(
+        actor, chunk_key=payload.passage, release_id=payload.release_id, alias=payload.alias
+    )
 
 
 # ── collections: scope and discovery ────────────────────────────────────────
@@ -3007,6 +3042,28 @@ async def sources(
 async def list_benchmarks(actor: CurrentActor, container: Container) -> dict[str, Any]:
     rows = await EvaluationService(container.context).list_benchmarks(actor)
     return {"items": [benchmark_json(row) for row in rows]}
+
+
+@router.get("/evaluation/metrics")
+async def evaluation_metrics(actor: CurrentActor, container: Container) -> dict[str, Any]:
+    """What a benchmark's thresholds can name, by kind, on this installation.
+
+    ``retrieval_k`` is how many passages Ask gives the model, the depth
+    ``recall@k`` and ``ndcg@k`` are reported at; a threshold may name any other
+    depth too (``recall@5``), and a run measures it there.
+    """
+    from lab_assistant.evaluation.runner import THRESHOLD_METRICS
+    from lab_assistant.evaluation.service import require_benchmark_reader
+
+    require_benchmark_reader(actor)
+    k = container.context.settings.retrieval_final_top_k
+    return {
+        "retrieval_k": k,
+        "by_kind": {
+            kind: ([f"recall@{k}", f"ndcg@{k}"] if kind == "retrieval" else []) + list(names)
+            for kind, names in THRESHOLD_METRICS.items()
+        },
+    }
 
 
 @router.get("/evaluation/feedback")

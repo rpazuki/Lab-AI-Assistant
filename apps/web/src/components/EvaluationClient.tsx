@@ -29,6 +29,7 @@ import {
   registerBenchmark,
   requestEvaluationRun,
 } from "@/lib/api";
+import { BENCHMARK_FIELDS } from "@/lib/evaluationTerms";
 import { useLiveRefresh } from "@/lib/useLiveRefresh";
 import { usePager } from "@/lib/usePager";
 import { useTable } from "@/lib/useTable";
@@ -224,7 +225,7 @@ export function EvaluationClient() {
           <Empty>Register a benchmark below first.</Empty>
         ) : (
           <div className="grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-            <Field label="Benchmark">
+            <Field label="Benchmark" info={BENCHMARK_FIELDS["Benchmark"]}>
               <select
                 className={select}
                 value={benchmarkKey}
@@ -237,7 +238,7 @@ export function EvaluationClient() {
                 ))}
               </select>
             </Field>
-            <Field label="Release">
+            <Field label="Release" info={BENCHMARK_FIELDS["Release"]}>
               <select
                 className={select}
                 value={releaseId}

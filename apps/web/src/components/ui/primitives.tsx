@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 
 import { Icon } from "@/components/ui/icons";
+import { InfoField } from "@/components/ui/InfoField";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { describeStatus, type StatusKind } from "@/lib/statuses";
 
@@ -70,8 +71,27 @@ export function Input({ className = "", ...props }: InputHTMLAttributes<HTMLInpu
   );
 }
 
-/** A form label with Tabler's medium weight; the control goes inside it. */
-export function Field({ label, children }: { label: string; children: ReactNode }) {
+/**
+ * A form label with Tabler's medium weight; the control goes inside it. `info`
+ * adds an info button after the label that explains the field: what to enter,
+ * in what form, and what it does.
+ */
+export function Field({
+  label,
+  info,
+  children,
+}: {
+  label: string;
+  info?: ReactNode;
+  children: ReactNode;
+}) {
+  if (info) {
+    return (
+      <InfoField label={label} info={info}>
+        {children}
+      </InfoField>
+    );
+  }
   return (
     <label className="block space-y-1.5 text-sm">
       <span className="block font-medium text-ink">{label}</span>

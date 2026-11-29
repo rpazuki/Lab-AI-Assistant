@@ -12,6 +12,7 @@ import type { InstallationRole } from "@/types";
 
 export type NavIcon =
   | "ask"
+  | "search"
   | "analytics"
   | "collections"
   | "progress"
@@ -48,6 +49,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     label: "Research",
     items: [
       { href: "/ask", label: "Ask", icon: "ask", anyOf: ["ask"] },
+      { href: "/search", label: "Search", icon: "search", anyOf: ["search"] },
       { href: "/analytics", label: "Analytics", icon: "analytics", anyOf: ["view_analytics"] },
     ],
   },

@@ -11,6 +11,11 @@ front of them. It never blocks publishing, at any stage ([release gates](release
 ## Four suites
 
 **Retrieval.** Labelled question → relevant span sets. Reports recall@k, MRR, nDCG.
+`k` is how many passages Ask gives the model (`retrieval_final_top_k`, 8 by default);
+a threshold may name any other depth (`recall@5`, `ndcg@3`) and the run measures it
+there. A threshold naming something the run does not measure fails, with the reason:
+it used to be skipped, which read as a pass. `GET /evaluation/metrics` lists what each
+kind measures on the installation; the Evaluation guide explains each one.
 Measured against **spans**, not works: retrieving the right paper and the wrong
 paragraph is a failure the answer will inherit.
 

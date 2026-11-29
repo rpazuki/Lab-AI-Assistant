@@ -30,6 +30,12 @@ export type IconName =
   | "external";
 
 const PATHS: Record<IconName, ReactNode> = {
+  search: (
+    <>
+      <circle cx="10" cy="10" r="6" />
+      <path d="M21 21l-6.5-6.5" />
+    </>
+  ),
   ask: (
     <>
       <path d="M8 9h8M8 13h6" />

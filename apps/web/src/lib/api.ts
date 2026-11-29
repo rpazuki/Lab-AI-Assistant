@@ -20,6 +20,8 @@ import type {
   BulkRelevanceResult,
   CitationContext,
   EvaluationFeedback,
+  SearchMatch,
+  SearchResponse,
   EvaluationPaper,
   CreatedInvitation,
   InvitationEmailSetting,
@@ -301,23 +303,26 @@ export const sendFeedback = (
   });
 
 // ── search ────────────────────────────────────────────────────────────────
-export const search = (query: string, topK?: number) =>
-  request<{
-    release_id: string;
-    classification: string;
-    withheld_by_policy: number | null;
-    results_filtered: boolean;
-    results: {
-      handle: string;
-      text: string;
-      title: string | null;
-      year: number | null;
-      source_label: string | null;
-      locator: string | null;
-      display_restricted: boolean;
-      work_id: string;
-    }[];
-  }>("/search", { method: "POST", body: JSON.stringify({ query, top_k: topK }) });
+/**
+ * Passages that answer a query, with their papers: Ask's retrieval without the
+ * model. `match` keeps to passages found by their words or by their meaning.
+ */
+export const search = (
+  query: string,
+  topK?: number,
+  options: { match?: SearchMatch } = {},
+) =>
+  request<SearchResponse>("/search", {
+    method: "POST",
+    body: JSON.stringify({ query, top_k: topK, phrases: true, match: options.match ?? "both" }),
+  });
+
+/** A search result in its paper: its paragraph, and where in the paper it is. */
+export const openSearchPassage = (passage: string, releaseId?: string) =>
+  request<CitationContext & { display_restricted?: boolean }>("/search/context", {
+    method: "POST",
+    body: JSON.stringify({ passage, release_id: releaseId }),
+  });
 
 // ── collections ───────────────────────────────────────────────────────────
 export const listScopes = () =>
@@ -1129,6 +1134,10 @@ export const registerBenchmark = (definition: unknown) =>
     method: "POST",
     body: JSON.stringify(definition),
   });
+
+/** What thresholds can name, by kind, and the depth Ask retrieves to. */
+export const getEvaluationMetrics = () =>
+  request<{ retrieval_k: number; by_kind: Record<string, string[]> }>("/evaluation/metrics");
 
 /** Ask answers members rated, newest first, with the question each answered. */
 export const listEvaluationFeedback = (

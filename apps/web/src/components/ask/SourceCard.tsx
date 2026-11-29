@@ -9,7 +9,7 @@
  * it came from. The opening is fetched only when asked for.
  */
 
-import { forwardRef, useState } from "react";
+import { forwardRef, type ReactNode, useState } from "react";
 
 import { Icon } from "@/components/ui/icons";
 import { StateChip } from "@/components/ui/primitives";
@@ -37,7 +37,28 @@ const STATUS_NOTE: Partial<Record<CitationStatus, string>> = {
   not_supplied: "Not one of the sources supplied: do not trust this citation.",
 };
 
-function Passage({ source }: { source: SourceBlock }) {
+/** Text with each of `terms` marked where it occurs, ignoring case. */
+function Marked({ text, terms }: { text: string; terms: string[] }) {
+  const words = terms.map((term) => term.trim()).filter((term) => term.length > 1);
+  if (words.length === 0) return <>{text}</>;
+  const escaped = words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const parts = text.split(new RegExp(`(${escaped.join("|")})`, "gi"));
+  return (
+    <>
+      {parts.map((part, index) =>
+        index % 2 === 1 ? (
+          <mark key={index} className="rounded-sm bg-warning-lt px-0.5 text-ink">
+            {part}
+          </mark>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+function Passage({ source, highlight = [] }: { source: SourceBlock; highlight?: string[] }) {
   const [full, setFull] = useState(false);
   const passage = passageOf(source);
   if (passage.kind === "row") {
@@ -71,7 +92,9 @@ function Passage({ source }: { source: SourceBlock }) {
         }`}
       >
         {passage.paragraphs.map((paragraph, index) => (
-          <p key={index}>{paragraph}</p>
+          <p key={index}>
+            <Marked text={paragraph} terms={highlight} />
+          </p>
         ))}
       </div>
       {long ? (
@@ -166,8 +189,32 @@ export const SourceCard = forwardRef<
     highlighted?: boolean;
     onOpen?: () => void;
     onClose?: () => void;
+    /**
+     * "answer" (default): a source of an Ask answer, opened when the answer cited
+     * it. "search": a search result, which any reader may open.
+     */
+    context?: "answer" | "search";
+    /** Words of the query to mark in the passage. */
+    highlight?: string[];
+    /** More chips, after the passage's place: how a search found it. */
+    badges?: ReactNode;
   }
->(function SourceCard({ source, number, citation, opened, highlighted, onOpen, onClose }, ref) {
+>(function SourceCard(
+  {
+    source,
+    number,
+    citation,
+    opened,
+    highlighted,
+    onOpen,
+    onClose,
+    context = "answer",
+    highlight,
+    badges,
+  },
+  ref,
+) {
+  const openable = context === "search" || Boolean(citation);
   const meta = [source.journal, source.year].filter(Boolean).join(" · ");
   const authors = authorLine(source.authors);
   const where = whereLine(source);
@@ -231,7 +278,10 @@ export const SourceCard = forwardRef<
         {where ? <span>{where}</span> : null}
         {source.abstract_only ? <StateChip state="abstract_only" kind="flag" /> : null}
         {source.display_restricted ? <StateChip state="excerpt_only" kind="flag" /> : null}
-        {!citation ? <span className="ml-auto">Not cited in the answer</span> : null}
+        {badges}
+        {context === "answer" && !citation ? (
+          <span className="ml-auto">Not cited in the answer</span>
+        ) : null}
       </div>
 
       {source.withheld ? (
@@ -243,11 +293,11 @@ export const SourceCard = forwardRef<
           This answer predates kept sources. Open it in context to read the cited passage.
         </p>
       ) : (
-        <Passage source={source} />
+        <Passage source={source} highlight={highlight} />
       )}
       {statusNote ? <p className="text-xs text-warning-strong">{statusNote}</p> : null}
 
-      {citation && !source.withheld && onOpen ? (
+      {openable && !source.withheld && onOpen ? (
         <div className="space-y-2">
           <button
             type="button"
@@ -255,7 +305,7 @@ export const SourceCard = forwardRef<
             aria-expanded={Boolean(opened)}
             onClick={() => (opened ? onClose?.() : onOpen())}
           >
-            {opened ? "Hide the context" : "Open in context"}
+            {opened ? "Hide the context" : context === "search" ? "Open in its paper" : "Open in context"}
           </button>
           {opened ? (
             <div className="rounded-control border border-border bg-surface-subtle p-3">

@@ -1,9 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { PaperPicker } from "@/components/PaperPicker";
+import { InfoTip } from "@/components/ui/InfoTip";
 import { Alert, Button, Field, Input, Panel } from "@/components/ui/primitives";
+import { getEvaluationMetrics } from "@/lib/api";
+import { BENCHMARK_FIELDS, metricMeaning } from "@/lib/evaluationTerms";
 
 /** One question of a benchmark as the editor holds it. */
 interface CaseDraft {
@@ -24,9 +27,12 @@ const KIND_HELP: Record<string, string> = {
     "Does access control hold? Probes name accounts that must not see restricted material; they are written in the benchmark file.",
 };
 
-/** The metrics a threshold can name, by kind: a run passes when each is at least its value. */
+/**
+ * The metrics a threshold can name, by kind, until the installation says (its
+ * Ask depth is 8 passages by default). recall@n and ndcg@n take any n.
+ */
 const METRICS: Record<string, string[]> = {
-  retrieval: ["recall@5", "mrr", "ndcg@5", "citation_ready_rate"],
+  retrieval: ["recall@8", "ndcg@8", "mrr", "citation_ready_rate"],
   generation: ["citation_validity", "faithfulness_proxy"],
   policy: [],
 };
@@ -111,6 +117,16 @@ export function BenchmarkEditor({
     Object.entries(initial.thresholds ?? {}).map(([name, value]) => [name, String(value)]),
   );
   const [problem, setProblem] = useState<string | null>(null);
+  const [metrics, setMetrics] = useState<Record<string, string[]>>(METRICS);
+  useEffect(() => {
+    getEvaluationMetrics()
+      .then((answer) => setMetrics(answer.by_kind))
+      .catch(() => undefined);
+  }, []);
+  /** Whether a run of this kind reports the metric: a listed name, or recall@n / ndcg@n. */
+  const measurable = (name: string) =>
+    (metrics[kind] ?? []).includes(name.trim()) ||
+    (kind === "retrieval" && /^(recall|ndcg)@\d{1,3}$/.test(name.trim()));
   const [busy, setBusy] = useState(false);
 
   const updateCase = (index: number, patch: Partial<CaseDraft>) =>
@@ -183,20 +199,20 @@ export function BenchmarkEditor({
           </Alert>
         ) : null}
         <div className="grid gap-3 sm:grid-cols-4">
-          <Field label="Benchmark id">
+          <Field label="Benchmark id" info={BENCHMARK_FIELDS["Benchmark id"]}>
             <Input value={benchmarkId} disabled={editing} onChange={(event) => setBenchmarkId(event.target.value)} />
           </Field>
-          <Field label="Version">
+          <Field label="Version" info={BENCHMARK_FIELDS["Version"]}>
             <Input value={version} onChange={(event) => setVersion(event.target.value)} />
           </Field>
-          <Field label="Kind">
+          <Field label="Kind" info={BENCHMARK_FIELDS["Kind"]}>
             <select className={selectClass} value={kind} disabled={editing} onChange={(event) => setKind(event.target.value)}>
               <option value="retrieval">retrieval (papers found)</option>
               <option value="generation">generation (answers grounded)</option>
               <option value="policy">policy (access holds)</option>
             </select>
           </Field>
-          <Field label="Sensitivity">
+          <Field label="Sensitivity" info={BENCHMARK_FIELDS["Sensitivity"]}>
             <select className={selectClass} value={sensitivity} onChange={(event) => setSensitivity(event.target.value)}>
               <option value="internal">internal</option>
               <option value="restricted">restricted</option>
@@ -204,7 +220,7 @@ export function BenchmarkEditor({
           </Field>
         </div>
         <p className="-mt-2 text-xs text-muted">{KIND_HELP[kind]}</p>
-        <Field label="Description">
+        <Field label="Description" info={BENCHMARK_FIELDS["Description"]}>
           <Input
             placeholder="What this set measures, e.g. lipid production questions from the lab"
             value={description}
@@ -217,14 +233,14 @@ export function BenchmarkEditor({
           {cases.map((item, index) => (
             <div key={index} className="space-y-3 rounded-control border border-border bg-surface-subtle p-3">
               <div className="grid gap-2 sm:grid-cols-[1fr_8rem_auto] sm:items-end">
-                <Field label="Question">
+                <Field label="Question" info={BENCHMARK_FIELDS["Question"]}>
                   <Input
                     placeholder="As a lab member would ask it"
                     value={item.question}
                     onChange={(event) => updateCase(index, { question: event.target.value })}
                   />
                 </Field>
-                <Field label="Case id">
+                <Field label="Case id" info={BENCHMARK_FIELDS["Case id"]}>
                   <Input value={item.case_id} onChange={(event) => updateCase(index, { case_id: event.target.value })} />
                 </Field>
                 <Button
@@ -238,7 +254,12 @@ export function BenchmarkEditor({
               </div>
               {kind === "retrieval" ? (
                 <div className="space-y-1.5">
-                  <p className="text-sm font-medium text-ink">Papers that answer it</p>
+                  <p className="flex items-center gap-1 text-sm font-medium text-ink">
+                    Papers that answer it
+                    <InfoTip label="Papers that answer it">
+                      {BENCHMARK_FIELDS["Papers that answer it"]}
+                    </InfoTip>
+                  </p>
                   <PaperPicker
                     label={`Relevant papers for ${item.case_id || `question ${index + 1}`}`}
                     value={item.relevant}
@@ -246,7 +267,7 @@ export function BenchmarkEditor({
                   />
                 </div>
               ) : null}
-              <Field label="Notes (optional)">
+              <Field label="Notes (optional)" info={BENCHMARK_FIELDS["Notes (optional)"]}>
                 <Input value={item.notes} onChange={(event) => updateCase(index, { notes: event.target.value })} />
               </Field>
             </div>
@@ -266,18 +287,22 @@ export function BenchmarkEditor({
         </fieldset>
 
         <fieldset className="space-y-2">
-          <legend className="text-sm font-medium text-ink">Thresholds</legend>
+          <legend className="flex items-center gap-1 text-sm font-medium text-ink">
+            Thresholds
+            <InfoTip label="Thresholds">{BENCHMARK_FIELDS.Thresholds}</InfoTip>
+          </legend>
           <p className="text-xs text-muted">
-            A run passes when each metric is at least its value. Passing informs whoever
-            approves a release; it never blocks publishing.
+            A run passes when each metric is at least its value, a number from 0 to 1. Choose
+            a metric from the list; the info button beside it says what it measures.
           </p>
           <datalist id={`metrics-${kind}`}>
-            {(METRICS[kind] ?? []).map((metric) => (
+            {(metrics[kind] ?? []).map((metric) => (
               <option key={metric} value={metric} />
             ))}
           </datalist>
           {thresholds.map(([name, value], index) => (
-            <div key={index} className="grid w-fit max-w-full grid-cols-[minmax(0,14rem)_auto_6rem_auto] items-center gap-2">
+            <div key={index} className="space-y-1">
+            <div className="grid w-fit max-w-full grid-cols-[minmax(0,14rem)_auto_auto_6rem_auto] items-center gap-2">
               <Input
                 aria-label={`Threshold ${index + 1} metric`}
                 list={`metrics-${kind}`}
@@ -287,6 +312,11 @@ export function BenchmarkEditor({
                   setThresholds((current) => current.map((pair, i) => (i === index ? [event.target.value, pair[1]] : pair)))
                 }
               />
+              {name.trim() && metricMeaning(name) ? (
+                <InfoTip label={name.trim()}>{metricMeaning(name)}</InfoTip>
+              ) : (
+                <span className="w-4" />
+              )}
               <span className="text-sm text-muted">≥</span>
               <Input
                 aria-label={`Threshold ${index + 1} value`}
@@ -298,6 +328,19 @@ export function BenchmarkEditor({
               <Button variant="ghost" size="sm" onClick={() => setThresholds((current) => current.filter((_, i) => i !== index))}>
                 Remove
               </Button>
+            </div>
+            {name.trim() && !measurable(name) ? (
+              <p className="text-xs text-warning-strong">
+                A {kind} run does not measure “{name.trim()}”, so it would fail this threshold.
+                It measures {(metrics[kind] ?? []).join(", ") || "no thresholds"}
+                {kind === "retrieval" ? ", and recall@n or ndcg@n at any n" : ""}.
+              </p>
+            ) : null}
+            {value.trim() && (Number(value) < 0 || Number(value) > 1) ? (
+              <p className="text-xs text-warning-strong">
+                A threshold is a number from 0 to 1: 0.6, not 60.
+              </p>
+            ) : null}
             </div>
           ))}
           <Button variant="ghost" size="sm" onClick={() => setThresholds((current) => [...current, ["", ""]])}>

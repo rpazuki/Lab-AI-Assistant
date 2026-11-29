@@ -48,9 +48,20 @@ decided you could see anything at all.
 
 ## Search without an answer
 
-The search surface runs retrieval and stops — same visibility filter, same release,
-same handles, no generation. Use it when you want the evidence and intend to read it
-yourself.
+The **Search** page (`POST /api/v1/search`) runs Ask's retrieval and stops: the same
+access rules, the same release, no generation. Nothing is sent to a model, nothing is
+stored, and no token allowance is used. Use it when you want the evidence and intend to
+read it yourself.
+
+It is more than a phrase search. The query is read as a search box reads it — words
+(all must appear), a "quoted phrase" (exactly, in order), `or`, and `-word` — and
+passages are also found by meaning, through the embeddings, so one that says the same
+thing in other words is found too. Each result says whether it was found by its words,
+its meaning, or both; **Find by** can keep to one. Each comes with its paper (authors,
+journal, year, DOI and PubMed links) and its section and page, the query's words are
+marked in it, and **Open in its paper** (`POST /api/v1/search/context`) shows the whole
+paragraph and where it is: section, paragraph, and for a PDF the page. Opening a passage
+is checked as a cited passage is: a paper the reader may not query is "not found".
 
 ## Feedback
 

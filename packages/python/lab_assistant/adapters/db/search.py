@@ -10,6 +10,7 @@ carries its rows forward rather than being re-embedded.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
@@ -221,6 +222,7 @@ class PostgresSearchIndex:
         query: str,
         top_k: int,
         work_ids: Sequence[UUID] | None = None,
+        phrases: bool = False,
     ) -> list[dict[str, Any]]:
         conditions = [
             t.search_chunks.c.workspace_id == workspace_id,
@@ -233,30 +235,31 @@ class PostgresSearchIndex:
             conditions.append(t.search_chunks.c.work_id.in_(list(work_ids)))
         async with self._engine.connect() as connection:
             if self._is_postgres:
-                rank = func.ts_rank(
-                    func.to_tsvector(text("'english'"), t.search_chunks.c.content),
-                    func.plainto_tsquery(text("'english'"), query),
-                )
+                # websearch_to_tsquery reads "quoted phrases", or, and -word the
+                # way a search box does; plainto_tsquery needs every word.
+                parse = func.websearch_to_tsquery if phrases else func.plainto_tsquery
+                tsquery = parse(text("'english'"), query)
+                vector = func.to_tsvector(text("'english'"), t.search_chunks.c.content)
+                rank = func.ts_rank(vector, tsquery)
                 statement = (
                     select(t.search_chunks, rank.label("score"))
-                    .where(
-                        *conditions,
-                        func.to_tsvector(text("'english'"), t.search_chunks.c.content).op("@@")(
-                            func.plainto_tsquery(text("'english'"), query)
-                        ),
-                    )
+                    .where(*conditions, vector.op("@@")(tsquery))
                     .order_by(rank.desc())
                     .limit(top_k)
                 )
             else:
-                terms = [token for token in query.lower().split() if len(token) > 1]
-                if not terms:
+                quoted, rest = split_phrases(query) if phrases else ([], query)
+                terms = [token for token in rest.lower().split() if len(token) > 1]
+                if not terms and not quoted:
                     return []
+                lowered = func.lower(t.search_chunks.c.content)
                 like = None
                 for term in terms:
-                    clause = func.lower(t.search_chunks.c.content).like(f"%{term}%")
+                    clause = lowered.like(f"%{term}%")
                     like = clause if like is None else (like | clause)
-                statement = select(t.search_chunks).where(*conditions, like).limit(top_k)
+                required = [lowered.like(f"%{phrase}%") for phrase in quoted]
+                where = [*conditions, *required, *([like] if like is not None else [])]
+                statement = select(t.search_chunks).where(*where).limit(top_k)
             result = await connection.execute(statement)
             return [_chunk_row(row) for row in result.mappings().all()]
 
@@ -369,6 +372,18 @@ class PostgresSearchIndex:
                 }
                 for row in result.mappings().all()
             ]
+
+    async def get_chunk(
+        self, workspace_id: UUID, release_id: UUID, chunk_key: str
+    ) -> dict[str, Any] | None:
+        statement = select(t.search_chunks).where(
+            t.search_chunks.c.workspace_id == workspace_id,
+            t.search_chunks.c.release_id == release_id,
+            t.search_chunks.c.chunk_key == chunk_key,
+        )
+        async with self._engine.connect() as connection:
+            row = (await connection.execute(statement)).mappings().first()
+        return _chunk_row(row) if row is not None else None
 
     async def list_chunks(
         self,
@@ -514,3 +529,10 @@ def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
     dot = sum(a * b for a, b in zip(left, right, strict=True))
     norm = math.sqrt(sum(a * a for a in left)) * math.sqrt(sum(b * b for b in right))
     return dot / norm if norm else 0.0
+
+
+def split_phrases(query: str) -> tuple[list[str], str]:
+    """The "quoted phrases" of a query, lowercased, and the words outside them."""
+    phrases = [" ".join(part.lower().split()) for part in re.findall(r'"([^"]+)"', query)]
+    rest = re.sub(r'"[^"]*"', " ", query)
+    return [phrase for phrase in phrases if phrase], rest

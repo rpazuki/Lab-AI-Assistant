@@ -13,7 +13,7 @@ from typing import Any
 
 from lab_assistant.contracts.parsing import NodeKind, RenditionDocument, RenditionNode
 
-__all__ = ["place_of"]
+__all__ = ["passage_nodes", "place_of"]
 
 #: Nodes a reader counts as paragraphs when finding their way through a paper.
 _TEXT_KINDS = frozenset(
@@ -111,3 +111,38 @@ def place_of(document: RenditionDocument, node_ids: list[str] | tuple[str, ...])
             place["paragraph_on_page"] = position + 1
             place["paragraphs_on_page"] = len(on_page)
     return place
+
+
+def passage_nodes(document: RenditionDocument, node_ids: list[str]) -> list[dict[str, Any]]:
+    """The nodes a passage came from, each with its text and where it sits.
+
+    A node is a paragraph or a table cell; a cell also says its row and column.
+    Ids the rendition no longer holds are left out.
+    """
+    nodes: list[dict[str, Any]] = []
+    for node_id in node_ids:
+        text = document.text_of(node_id)
+        if text is None:
+            continue
+        node = document.node_by_id(node_id)
+        cell = document.cell_by_id(node_id) if node is None else None
+        coordinates = node.coordinates if node is not None else (cell.coordinates if cell else None)
+        nodes.append(
+            {
+                "node_id": node_id,
+                "text": text,
+                "kind": node.kind.value if node is not None else "cell",
+                "locator": (
+                    {
+                        key: value
+                        for key, value in coordinates.model_dump(mode="json").items()
+                        if value is not None
+                    }
+                    if coordinates is not None
+                    else {}
+                ),
+                "row": cell.row if cell is not None else None,
+                "column": cell.column if cell is not None else None,
+            }
+        )
+    return nodes

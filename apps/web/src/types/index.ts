@@ -1006,3 +1006,26 @@ export interface EvaluationFeedback {
     withheld: boolean;
   }[];
 }
+
+/** How a search finds passages: by their words, by their meaning, or both. */
+export type SearchMatch = "both" | "words" | "meaning";
+
+/** One passage a search found, with its paper. */
+export interface SearchResult extends SourceBlock {
+  /** The passage's key, to open it in its paper. */
+  passage: string;
+  score: number | null;
+  /** "words" (it holds the query's words), "meaning" (it is close in meaning), or both. */
+  found_by: ("words" | "meaning")[];
+  work_id?: string | null;
+}
+
+export interface SearchResponse {
+  release_id: string;
+  release_label: string | null;
+  classification: string;
+  candidates_considered?: number;
+  withheld_by_policy: number | null;
+  results_filtered: boolean;
+  results: SearchResult[];
+}

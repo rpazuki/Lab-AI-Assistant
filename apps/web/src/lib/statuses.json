@@ -292,6 +292,13 @@
       "cancelled": "Stopped before it finished."
     }
   },
+  "found_by": {
+    "title": "How a search found a passage",
+    "values": {
+      "by words": "The passage holds the query's words: every word, or each quoted phrase exactly.",
+      "by meaning": "The passage is close to the query in meaning, found by comparing embeddings. It may use other words, so it finds what a word search misses."
+    }
+  },
   "flag": {
     "title": "Markers",
     "values": {

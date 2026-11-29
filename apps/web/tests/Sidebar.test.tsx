@@ -81,7 +81,7 @@ describe("Sidebar", () => {
     );
     render(<Sidebar />);
     expect(await screen.findByRole("button", { name: "Sign out" })).toBeInTheDocument();
-    expect(sections()).toEqual(["Ask", "Analytics"]);
+    expect(sections()).toEqual(["Ask", "Search", "Analytics"]);
     expect(groupHeaders()).toEqual(["Research", "Help"]);
   });
 
@@ -92,7 +92,7 @@ describe("Sidebar", () => {
     window.localStorage.setItem(OPEN_GROUPS_KEY, JSON.stringify(["research", "curation"]));
     render(<Sidebar />);
     await screen.findByRole("button", { name: "Sign out" });
-    expect(sections()).toEqual(["Ask", "Analytics", "Collections", "Review", "Answer reviews"]);
+    expect(sections()).toEqual(["Ask", "Search", "Analytics", "Collections", "Review", "Answer reviews"]);
   });
 
   it("gives an admin every section, grouped", async () => {
@@ -104,7 +104,7 @@ describe("Sidebar", () => {
     render(<Sidebar />);
     await screen.findByRole("button", { name: "Sign out" });
     expect(sections()).toEqual([
-      "Ask", "Analytics", "Collections", "Collection progress", "Review", "Datasheets", "Answer reviews", "Releases",
+      "Ask", "Search", "Analytics", "Collections", "Collection progress", "Review", "Datasheets", "Answer reviews", "Releases",
       "Evaluation",
       "Members", "Operations", "How-to guides",
     ]);
@@ -165,7 +165,7 @@ describe("Sidebar", () => {
     await screen.findByRole("link", { name: "Members" });
     act(() => resetSidebarGroups());
     expect(window.localStorage.getItem(OPEN_GROUPS_KEY)).toBeNull();
-    await waitFor(() => expect(sections()).toEqual(["Ask", "Analytics"]));
+    await waitFor(() => expect(sections()).toEqual(["Ask", "Search", "Analytics"]));
   });
 
   it("hides down to a rail of icons that keep their names", async () => {

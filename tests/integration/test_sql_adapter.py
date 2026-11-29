@@ -413,6 +413,20 @@ class TestSearchProjectionOverSql:
         )
         assert lexical and lexical[0]["chunk_key"] == "chunk:one"
 
+        # Read as a search box: a quoted phrase must appear as written.
+        async def phrase(query: str) -> list[str]:
+            rows = await search.lexical_search(
+                workspace.id, release_a, query=query, top_k=5, work_ids=[work_id], phrases=True
+            )
+            return [row["chunk_key"] for row in rows]
+
+        assert await phrase('"lipid yield" strain') == ["chunk:one"]
+        assert await phrase('"yield lipid"') == []
+        # A passage is found again by its key, in its release only.
+        found = await search.get_chunk(workspace.id, release_a, "chunk:one")
+        assert found is not None and found["node_ids"] == ["p-1"]
+        assert await search.get_chunk(workspace.id, release_b, "chunk:one") is None
+
         vectors = await search.vector_search(
             workspace.id,
             release_a,

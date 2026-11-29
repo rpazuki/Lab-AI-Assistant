@@ -80,6 +80,8 @@ class RetrievalResult:
     scores: dict[str, float] = field(default_factory=dict)
     denied_count: int = 0
     candidate_count: int = 0
+    #: chunk key -> how it was found: "words" (lexical), "meaning" (vector), or both.
+    found_by: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def is_empty(self) -> bool:
@@ -200,7 +202,15 @@ class RetrievalService:
         release_id: UUID | None = None,
         alias: str = "current",
         top_k: int | None = None,
+        phrases: bool = False,
+        match: str = "both",
     ) -> RetrievalResult:
+        """The passages that answer ``query``, best first, as this caller may see them.
+
+        Ask and evaluation use the defaults. Search passes ``phrases`` (quoted
+        phrases, or, -word, as in a search box) and may keep to one way of
+        finding passages: ``match`` is ``words``, ``meaning`` or ``both``.
+        """
         context = self._context
         index = context.require_search_index()
         settings = context.settings
@@ -211,6 +221,14 @@ class RetrievalService:
             )
 
         classification, use_lexical, use_vector, use_claims = self.classify(query)
+        if match == "words":
+            use_vector = False
+        elif match == "meaning":
+            use_lexical = False
+        # Each search's pool is at least as deep as the result asked for, so a
+        # search for 30 passages is not cut to the 20 each search returns for Ask.
+        lexical_pool = max(settings.retrieval_lexical_top_k, top_k or 0)
+        vector_pool = max(settings.retrieval_vector_top_k, top_k or 0)
         plan = RetrievalPlan(
             classification=classification,
             use_lexical=use_lexical,
@@ -231,8 +249,9 @@ class RetrievalService:
                 actor.workspace_id,
                 resolved_release,
                 query=query,
-                top_k=settings.retrieval_lexical_top_k,
+                top_k=lexical_pool,
                 work_ids=allowed_work_ids,
+                phrases=phrases,
             )
         if plan.use_vector:
             embedder = context.require_embeddings()
@@ -242,7 +261,7 @@ class RetrievalService:
                 resolved_release,
                 profile_id=embedder.profile.profile_id,
                 vector=vector,
-                top_k=settings.retrieval_vector_top_k,
+                top_k=vector_pool,
                 work_ids=allowed_work_ids,
             )
 
@@ -278,11 +297,21 @@ class RetrievalService:
             final_keys.append(key)
 
         limit = top_k or settings.retrieval_final_top_k
+        lexical_keys = {row["chunk_key"] for row in lexical_rows}
+        vector_keys = {row["chunk_key"] for row in vector_rows}
         result = RetrievalResult(
             plan=plan,
             candidate_count=len(by_key),
             denied_count=denied,
             scores={key: round(fused[key], 6) for key in final_keys[:limit]},
+            found_by={
+                key: tuple(
+                    name
+                    for name, keys in (("words", lexical_keys), ("meaning", vector_keys))
+                    if key in keys
+                )
+                for key in final_keys[:limit]
+            },
         )
 
         abstract_renditions: dict[str, bool] = {}
@@ -374,6 +403,71 @@ class RetrievalService:
 
         result.denied_count = denied
         return result
+
+    async def open_passage(
+        self,
+        actor: ActorContext,
+        *,
+        chunk_key: str,
+        release_id: UUID | None = None,
+        alias: str = "current",
+    ) -> dict[str, Any]:
+        """A search result in its paper: the paragraph it is in, and where that is.
+
+        The same checks as a search: the passage's release must be one this
+        installation serves, and its paper one the caller may query, or it is
+        "not found" rather than a disclosure that it exists. Opening it needs the
+        excerpt right a cited passage needs; without the right to the full text,
+        the paragraph is cut to an excerpt, as the result itself was.
+        """
+        from lab_assistant.application.chat import _release_label
+        from lab_assistant.application.parsing import ParsingService
+        from lab_assistant.application.passage_place import passage_nodes, place_of
+        from lab_assistant.contracts.errors import NotFound, PolicyDenied
+
+        context = self._context
+        index = context.require_search_index()
+        ws = actor.workspace_id
+        async with context.uow_factory() as uow:
+            resolved = await served_release_id(uow, ws, release_id=release_id, alias=alias)
+            label = await _release_label(uow, ws, resolved)
+        row = await index.get_chunk(ws, resolved, chunk_key)
+        if row is None:
+            raise NotFound("this passage is not in the release being searched")
+        work_id = UUID(str(row["work_id"]))
+        allowed, _ = await self.visible_work_ids(actor)
+        policy_input = actor.policy_input(now=context.now())
+
+        def allows(action: PolicyAction) -> bool:
+            return context.policy_engine.allows(
+                policy_input,
+                action=action,
+                resource=ResourceRef(resource_type=ResourceType.WORK, resource_id=work_id),
+            )
+
+        if work_id not in set(allowed) or not allows(PolicyAction.QUERY):
+            raise NotFound("this passage is not in the release being searched")
+        if not allows(PolicyAction.DISPLAY_EXCERPT):
+            raise PolicyDenied("you may not view this evidence")
+        async with context.uow_factory() as uow:
+            rendition = await uow.renditions.get_rendition(ws, UUID(str(row["rendition_id"])))
+        if rendition is None:
+            raise NotFound("the paper this passage came from is no longer held here")
+        document = await ParsingService(context).load_document(ws, rendition)
+        node_ids = list(row.get("node_ids") or [])
+        nodes = passage_nodes(document, node_ids)
+        restricted = not allows(PolicyAction.DISPLAY_FULL_CONTENT)
+        if restricted:
+            nodes = [{**node, "text": _bounded_excerpt(node["text"])} for node in nodes]
+        return {
+            "resolved": bool(nodes),
+            "reason": None if nodes else "the passage's paragraph is not in the parsed paper",
+            "span": None,
+            "nodes": nodes,
+            "place": place_of(document, node_ids),
+            "release_label": label,
+            "display_restricted": restricted,
+        }
 
     async def _work_label(self, uow, workspace_id: UUID, work_id: UUID) -> dict[str, Any]:
         return await work_label(uow, workspace_id, work_id)

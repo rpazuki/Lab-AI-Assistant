@@ -10,6 +10,7 @@
  * in **bold** exactly as on the page. A change to a page's labels is a change here.
  */
 
+import { BENCHMARK_FIELDS, METRIC_TERMS } from "@/lib/evaluationTerms";
 import type { NavIcon } from "@/lib/navigation";
 import { describeStatus, statusGroup, type StatusKind } from "@/lib/statuses";
 import type { InstallationRole } from "@/types";
@@ -35,6 +36,8 @@ export interface HelpSection {
    * value means. Read from the same glossary as the info button beside a chip.
    */
   statuses?: StatusKind[];
+  /** Terms the section's page uses, each with what it means: a field, a metric. */
+  terms?: { term: string; meaning: string }[];
 }
 
 export interface HelpTopic {
@@ -373,6 +376,44 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
             title: "How to see how much of your allowance is left",
             steps: ["Look under the question box on **Ask**: it shows tokens used out of your limit."],
             note: "To get more, ask an admin: they set limits on the **Members** page.",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "search",
+    title: "Search",
+    href: "/search",
+    icon: "search",
+    anyOf: ["search"],
+    audience: "Everyone with the researcher role or above.",
+    summary: "Find passages in the published papers, with their papers and where they are, without a model writing an answer.",
+    sections: [
+      {
+        id: "searching",
+        statuses: ["found_by"],
+        title: "Searching the corpus",
+        about: [
+          "Search runs the same retrieval as **Ask**, on the same release and with the same access, and stops before an answer is written: the passages are the result. Nothing is sent to a model, nothing is saved, and no token allowance is used.",
+          "A passage is found by its **words** (it holds every word, or each quoted phrase exactly) or by its **meaning** (it is close to the query even in other words), and each result says which. Words of your query are marked in the passage.",
+        ],
+        howTos: [
+          {
+            title: "How to search for passages",
+            steps: [
+              "Type what you are looking for: words, a \"quoted phrase\", or for alternatives (oleic or linoleic), and -word to leave a word out.",
+              "Choose **Find by**: words and meaning, words only, or meaning only. Choose how many **Passages** to show.",
+              "Select **Search**. Each passage shows its paper (authors, journal, year, DOI and PubMed links), its section and page, and how it was found.",
+            ],
+            note: "Words only is the strictest: use it with a quoted phrase to find exactly that wording. Meaning only finds passages that say the same thing differently.",
+          },
+          {
+            title: "How to read a passage in its paper",
+            steps: [
+              "Select **Open in its paper** under the passage.",
+              "Read the whole paragraph, with the passage marked, and where it is: its section, which paragraph, and for a PDF the page.",
+            ],
           },
         ],
       },
@@ -1107,6 +1148,31 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
               "Make your changes and select **Register**.",
             ],
           },
+        ],
+      },
+      {
+        id: "fields-and-metrics",
+        title: "Benchmark fields and metrics",
+        about: [
+          "Every field of the benchmark form has an info button that says what to enter; they are listed here with the metrics a threshold can name. A threshold is a metric and a value from 0 to 1, and a run passes it when the metric is at least the value.",
+          "Ask gives the model the first 8 passages unless the installation is set otherwise (the form's metric list shows its number), so a retrieval run reports recall@8 and ndcg@8. A threshold may name any other depth, such as recall@5, and the run measures it there. A threshold naming something a run does not measure fails, and the run says why.",
+        ],
+        howTos: [
+          {
+            title: "How to choose a threshold",
+            needs: "Reviewers, data stewards and admins.",
+            steps: [
+              "Run the benchmark once without thresholds, or with low ones, against the release being served.",
+              "Read each metric under **Runs**: that is today's level.",
+              "Set each threshold a little below today's level, so a run fails when a new release is worse, not when it is the same.",
+              "Register the thresholds as the benchmark's next version.",
+            ],
+            note: "Use recall@n for whether the right papers are found at all, ndcg@n or mrr for whether they come first.",
+          },
+        ],
+        terms: [
+          ...Object.entries(BENCHMARK_FIELDS).map(([term, meaning]) => ({ term, meaning })),
+          ...METRIC_TERMS,
         ],
       },
       {

@@ -898,6 +898,39 @@
         "title": "ParseLimitsRequest",
         "type": "object"
       },
+      "PassageRequest": {
+        "description": "A search result to open in its paper, by the passage key search returned.",
+        "properties": {
+          "alias": {
+            "default": "current",
+            "title": "Alias",
+            "type": "string"
+          },
+          "passage": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Passage",
+            "type": "string"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          }
+        },
+        "required": [
+          "passage"
+        ],
+        "title": "PassageRequest",
+        "type": "object"
+      },
       "QueryTermsRequest": {
         "properties": {
           "organism_terms": {
@@ -1404,6 +1437,21 @@
             "default": "current",
             "title": "Alias",
             "type": "string"
+          },
+          "match": {
+            "default": "both",
+            "enum": [
+              "both",
+              "words",
+              "meaning"
+            ],
+            "title": "Match",
+            "type": "string"
+          },
+          "phrases": {
+            "default": true,
+            "title": "Phrases",
+            "type": "boolean"
           },
           "query": {
             "maxLength": 2000,
@@ -7489,6 +7537,71 @@
         "summary": "Evaluation Feedback"
       }
     },
+    "/api/v1/evaluation/metrics": {
+      "get": {
+        "description": "What a benchmark's thresholds can name, by kind, on this installation.\n\n``retrieval_k`` is how many passages Ask gives the model, the depth\n``recall@k`` and ``ndcg@k`` are reported at; a threshold may name any other\ndepth too (``recall@5``), and a run measures it there.",
+        "operationId": "evaluation_metrics_api_v1_evaluation_metrics_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Workspace",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Workspace"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Evaluation Metrics Api V1 Evaluation Metrics Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Evaluation Metrics"
+      }
+    },
     "/api/v1/evaluation/papers": {
       "get": {
         "description": "Papers to name in a benchmark case, found by title or identifier.",
@@ -13536,6 +13649,7 @@
     },
     "/api/v1/search": {
       "post": {
+        "description": "Passages that answer a query, with their papers, and no model involved.\n\nThe retrieval Ask uses, the same access rules and release, stopped before\ngeneration: nothing is sent to a model, nothing is stored, no allowance is\nused. Each result says how it was found (its words, its meaning, or both).",
         "operationId": "search_api_v1_search_post",
         "parameters": [
           {
@@ -13606,6 +13720,81 @@
           }
         },
         "summary": "Search"
+      }
+    },
+    "/api/v1/search/context": {
+      "post": {
+        "description": "A search result in its paper: its paragraph, and where in the paper it is.",
+        "operationId": "search_context_api_v1_search_context_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Workspace",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Workspace"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Search Context Api V1 Search Context Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Search Context"
       }
     },
     "/health": {
