@@ -60,6 +60,9 @@ class Capability(StrEnum):
     MANAGE_POLICY = "manage_policy"
     VIEW_OPERATIONS = "view_operations"
     RUN_EVALUATION = "run_evaluation"
+    #: Write and register benchmarks: the questions and the papers that answer
+    #: them. Running one against a release is ``run_evaluation``, a separate grant.
+    WRITE_BENCHMARKS = "write_benchmarks"
 
 
 class Role(StrEnum):
@@ -92,6 +95,7 @@ ROLE_CAPABILITIES: dict[Role, frozenset[Capability]] = {
             Capability.DECIDE_IDENTITY,
             Capability.REVIEW_PARSE,
             Capability.REVIEW_CLAIMS,
+            Capability.WRITE_BENCHMARKS,
         }
     ),
     Role.DATA_STEWARD: frozenset(
@@ -112,6 +116,7 @@ ROLE_CAPABILITIES: dict[Role, frozenset[Capability]] = {
             Capability.APPROVE_RELEASE,
             Capability.EXPORT,
             Capability.RUN_EVALUATION,
+            Capability.WRITE_BENCHMARKS,
         }
     ),
     Role.ADMIN: frozenset(Capability),

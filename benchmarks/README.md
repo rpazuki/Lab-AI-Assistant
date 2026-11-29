@@ -55,8 +55,9 @@ python tools/cli/run_benchmarks.py --list
 
 The runner seeds a two-workspace deployment in process — a public work, a work
 restricted to a group, an outsider who is a normal member of the same workspace, and a
-second workspace — then publishes a release and runs the suites the release gates read.
-Exit code is non-zero if any gate fails.
+second workspace — then publishes a release and runs the suites. Exit code is non-zero if any gate fails,
+so it works as a CI step for the code; on an installation, a run's gates inform the
+approver and never block publishing.
 
 The restricted fixture is restricted through its **rights decision**, not through a
 missing grant. The first time this ran, the probe passed because the "restricted" work
@@ -64,7 +65,7 @@ was not restricted at all and the outsider had no grants — a probe that proves
 `tests/integration/test_benchmark_runner.py` now asserts both halves: the outsider sees
 the public work, and does not see the restricted one.
 
-Release gates read the same files: see
+What does and does not block publishing: see
 [`docs/evaluation/release-gates.md`](../docs/evaluation/release-gates.md).
 
 ## Registering a benchmark with an installation

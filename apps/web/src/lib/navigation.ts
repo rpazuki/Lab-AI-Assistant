@@ -92,7 +92,12 @@ export const NAV_GROUPS: readonly NavGroup[] = [
         icon: "releases",
         anyOf: ["manage_release", "approve_release", "export"],
       },
-      { href: "/evaluation", label: "Evaluation", icon: "evaluation", anyOf: ["run_evaluation"] },
+      {
+        href: "/evaluation",
+        label: "Evaluation",
+        icon: "evaluation",
+        anyOf: ["run_evaluation", "write_benchmarks"],
+      },
     ],
   },
   {

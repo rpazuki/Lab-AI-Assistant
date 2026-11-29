@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,8 +18,6 @@ vi.mock("@/lib/api", async (importOriginal) => {
     requestEvaluationRun: vi.fn(),
     getEvaluationRun: vi.fn(),
     getBenchmark: vi.fn(),
-    listReleaseGates: vi.fn(async () => ({ items: [] })),
-    setReleaseGate: vi.fn(async () => ({ items: [] })),
     cancelEvaluationRun: vi.fn(),
     compareEvaluationRuns: vi.fn(),
     listEvaluationReviewers: vi.fn(async () => [
@@ -34,6 +32,18 @@ vi.mock("@/lib/api", async (importOriginal) => {
       items: [],
     })),
     assignEvaluationReviews: vi.fn(async () => ({ items: [{ id: "a1" }] })),
+    getMe: vi.fn(async () => ({
+      user_id: "u1",
+      email: "steward@lab.invalid",
+      full_name: null,
+      workspace: { id: "w1", slug: "rlalab", name: "RLA Lab" },
+      role: "data_steward",
+      capabilities: ["run_evaluation", "write_benchmarks"],
+    })),
+    listEvaluationFeedback: vi.fn(async () => ({ items: [], next_cursor: null })),
+    findEvaluationPapers: vi.fn(async ({ refs }: { refs?: string[] }) => ({
+      items: (refs ?? []).map((ref) => ({ ref, work_id: null, found: false })),
+    })),
   };
 });
 
@@ -141,7 +151,7 @@ describe("EvaluationClient", () => {
       }),
     );
     render(<EvaluationClient />);
-    await userEvent.click(await screen.findByRole("button", { name: "Add benchmark" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Load a file" }));
     await userEvent.click(screen.getByRole("button", { name: "Start from an example" }));
     await userEvent.click(screen.getByRole("button", { name: "Register" }));
     const alert = await screen.findByRole("alert");
@@ -188,30 +198,19 @@ describe("EvaluationClient", () => {
     render(<EvaluationClient />);
     const compare = await screen.findByRole("button", { name: "Compare selected (0/2)" });
     expect(compare).toBeDisabled();
-    await userEvent.click(screen.getByRole("checkbox", { name: "Compare rla-retrieval@1.0.0 on corpus@1.1.0" }));
-    await userEvent.click(screen.getByRole("checkbox", { name: "Compare rla-retrieval@1.0.0 on corpus@1.0.0" }));
+    // The button shows once access is known; the runs arrive after it.
+    await userEvent.click(
+      await screen.findByRole("checkbox", { name: "Compare rla-retrieval@1.0.0 on corpus@1.1.0" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("checkbox", { name: "Compare rla-retrieval@1.0.0 on corpus@1.0.0" }),
+    );
     await userEvent.click(screen.getByRole("button", { name: "Compare selected (2/2)" }));
 
     expect(api.compareEvaluationRuns).toHaveBeenCalledWith("run-1", "run-2");
     expect(await screen.findByText("+0.250")).toBeInTheDocument();
     expect(screen.getByText("1 case changed, 3 unchanged")).toBeInTheDocument();
     expect(screen.getByText("hits: 0 → 1")).toBeInTheDocument();
-  });
-
-  it("requires a benchmark for publishing", async () => {
-    render(<EvaluationClient />);
-    await userEvent.click(await screen.findByRole("button", { name: "Require for publishing" }));
-    expect(api.setReleaseGate).toHaveBeenCalledWith("rla-retrieval", "1.0.0");
-  });
-
-  it("shows a required benchmark and lets it be lifted", async () => {
-    vi.mocked(api.listReleaseGates).mockResolvedValue({
-      items: [{ benchmark_id: "rla-retrieval", version: "1.0.0", key: "rla-retrieval@1.0.0", set_by: null, set_at: null }],
-    });
-    render(<EvaluationClient />);
-    expect(await screen.findByText("required_for_publishing")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Stop requiring" }));
-    expect(api.setReleaseGate).toHaveBeenCalledWith("rla-retrieval", null);
   });
 
   it("assigns a generation run's answers for human review", async () => {
@@ -257,5 +256,56 @@ describe("EvaluationClient", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Register rla-retrieval@1.0.1" }));
     expect(api.registerBenchmark).toHaveBeenCalledWith(expect.objectContaining({ version: "1.0.1" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Registered rla-retrieval@1.0.1.");
+  });
+
+  it("lets a benchmark writer write without the run controls", async () => {
+    vi.mocked(api.getMe).mockResolvedValueOnce({
+      user_id: "u2",
+      email: "reviewer@lab.invalid",
+      full_name: null,
+      workspace: { id: "w1", slug: "rlalab", name: "RLA Lab" },
+      role: "reviewer",
+      capabilities: ["write_benchmarks"],
+    });
+    render(<EvaluationClient />);
+    expect(await screen.findByRole("button", { name: "Write one" })).toBeInTheDocument();
+    expect(screen.queryByText("Run an evaluation")).not.toBeInTheDocument();
+    expect(screen.queryByText("Feedback from Ask")).not.toBeInTheDocument();
+    expect(api.listEvaluationRuns).not.toHaveBeenCalled();
+    expect(api.listEvaluationFeedback).not.toHaveBeenCalled();
+  });
+
+  it("turns an answer rated not useful into a benchmark question", async () => {
+    vi.mocked(api.listEvaluationFeedback).mockResolvedValue({
+      items: [
+        {
+          id: "f1",
+          message_id: "m1",
+          rating: 1,
+          useful: false,
+          comment: "missed the glycerol papers",
+          created_at: "2026-11-28T10:00:00Z",
+          question: "Which strains made lipids from glycerol?",
+          answer: "Only YL-A [E0123456789].",
+          release_label: "rla-corpus 1.1.0",
+          cited: [
+            { handle: "E0123456789", ref: "doi:10.1/a", title: "Yarrowia on glycerol", year: 2024, journal: null, withheld: false },
+          ],
+        },
+      ],
+      next_cursor: null,
+    });
+    render(<EvaluationClient />);
+    expect(await screen.findByText("Which strains made lipids from glycerol?")).toBeInTheDocument();
+    expect(screen.getByText("“missed the glycerol papers”")).toBeInTheDocument();
+    expect(api.listEvaluationFeedback).toHaveBeenCalledWith({ notUseful: true, after: null, limit: 20 });
+
+    await userEvent.click(screen.getByRole("button", { name: "Make it a question" }));
+    const question = await screen.findByRole("textbox", { name: "Question" });
+    expect(question).toHaveValue("Which strains made lipids from glycerol?");
+    expect(screen.getByText("New benchmark")).toBeInTheDocument();
+    // The cited paper is proposed as relevant, to be checked.
+    const relevant = screen.getByRole("group", { name: "Relevant papers for q1" });
+    expect(await within(relevant).findByText("doi:10.1/a")).toBeInTheDocument();
   });
 });

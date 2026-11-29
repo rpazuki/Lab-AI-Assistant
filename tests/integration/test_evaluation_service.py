@@ -387,76 +387,22 @@ class TestCompare:
             )
 
 
-class TestReleaseGate:
-    async def test_publishing_needs_a_passing_run_of_a_required_benchmark(self, stack) -> None:
+class TestEvaluationNeverGatesPublishing:
+    async def test_a_failing_run_does_not_block_publishing(self, stack) -> None:
+        """Evaluation informs the steward who approves; it blocks nothing, at any stage."""
         steward, release_id = stack["steward"], stack["release_id"]
-        workbench = EvaluationWorkbench(stack["harness"].context)
-        definition = _retrieval_benchmark([str(stack["yeast_id"])])
-        row, _ = await stack["service"].register_benchmark(steward, definition)
-        await workbench.set_release_gate(
-            steward, benchmark_id=row["benchmark_id"], version=row["version"]
-        )
-        releases = ReleaseService(stack["harness"].context)
-        with pytest.raises(ValidationFailure, match="required benchmark") as refused:
-            await releases.publish(steward, release_id=release_id)
-        assert refused.value.context["blockers"] == [
-            "evaluation:lab-retrieval@1.0.0 has not passed"
-        ]
-        [status] = await workbench.gate_status(steward, release_id=release_id)
-        assert status["passed"] is False
-
-        run = await _run(stack, definition)
-        assert run["passed"] is True
-        [status] = await workbench.gate_status(steward, release_id=release_id)
-        assert status == {**status, "passed": True, "run_id": run["id"]}
-
-    async def test_only_an_admin_overrides_and_the_override_is_audited(self, stack) -> None:
-        steward, release_id = stack["steward"], stack["release_id"]
-        workbench = EvaluationWorkbench(stack["harness"].context)
-        row, _ = await stack["service"].register_benchmark(
-            steward, _retrieval_benchmark([str(stack["yeast_id"])])
-        )
-        await workbench.set_release_gate(
-            steward, benchmark_id=row["benchmark_id"], version=row["version"]
-        )
-        data_steward = make_actor(
-            user_id=stack["deployment"].outsider_actor.user_id,
-            workspace_id=steward.workspace_id,
-            role=Role.DATA_STEWARD,
-        )
-        releases = ReleaseService(stack["harness"].context)
-        with pytest.raises(PolicyDenied, match="only an admin"):
-            await releases.publish(data_steward, release_id=release_id, override_reason="urgent")
-
-        # The seeded release is already published; an approved one is what a steward
-        # would be publishing.
+        # A benchmark nothing in the corpus can satisfy, so its run fails its gates.
+        run = await _run(stack, _retrieval_benchmark(["doi:10.9999/not.in.the.corpus"]))
+        assert run["passed"] is False
         async with stack["harness"].context.uow_factory() as uow:
             release = await uow.releases.get(steward.workspace_id, release_id)
             release.status = ReleaseState.APPROVED
             await uow.releases.update(release)
             await uow.commit()
-        await releases.publish(steward, release_id=release_id, override_reason="benchmark is stale")
-        async with stack["harness"].context.uow_factory() as uow:
-            events = await uow.audit.list_events(steward.workspace_id, limit=50)
-        [override] = [e for e in events if e.action.value == "release_gate_overridden"]
-        assert override.metadata["reason"] == "benchmark is stale"
-        assert override.metadata["unmet"] == ["lab-retrieval@1.0.0"]
-
-    async def test_a_gate_is_lifted_by_clearing_its_version(self, stack) -> None:
-        steward = stack["steward"]
-        workbench = EvaluationWorkbench(stack["harness"].context)
-        row, _ = await stack["service"].register_benchmark(
-            steward, _retrieval_benchmark([str(stack["yeast_id"])])
+        alias = await ReleaseService(stack["harness"].context).publish(
+            steward, release_id=release_id
         )
-        assert await workbench.set_release_gate(
-            steward, benchmark_id=row["benchmark_id"], version=row["version"]
-        )
-        assert (
-            await workbench.set_release_gate(
-                steward, benchmark_id=row["benchmark_id"], version=None
-            )
-            == []
-        )
+        assert alias.release_id == release_id
 
 
 class TestHumanReview:
@@ -585,3 +531,135 @@ def test_run_json_still_reports_cancelled_runs_as_not_passed() -> None:
         "gates": {"g": True},
     }
     assert run_json(row)["passed"] is False
+
+
+async def _give_the_yeast_paper_a_doi(stack: dict[str, Any]) -> None:
+    harness, steward = stack["harness"], stack["steward"]
+    async with harness.context.uow_factory() as uow:
+        await uow.works.add_identifier(
+            WorkIdentifier(
+                id=harness.context.new_id(),
+                workspace_id=steward.workspace_id,
+                work_id=stack["yeast_id"],
+                scheme=IdentifierScheme.DOI,
+                value_normalized="10.1234/yeast",
+                value_display="10.1234/Yeast",
+            )
+        )
+        await uow.commit()
+
+
+def _as(stack: dict[str, Any], role: Role):
+    return make_actor(
+        user_id=stack["deployment"].outsider_actor.user_id,
+        workspace_id=stack["steward"].workspace_id,
+        role=role,
+    )
+
+
+class TestWritingWithoutRunning:
+    async def test_a_reviewer_writes_a_benchmark_and_cannot_run_it(self, stack) -> None:
+        service, reviewer = stack["service"], _as(stack, Role.REVIEWER)
+        row, created = await service.register_benchmark(
+            reviewer, _retrieval_benchmark([str(stack["yeast_id"])])
+        )
+        assert created
+        assert [b["benchmark_id"] for b in await service.list_benchmarks(reviewer)] == [
+            "lab-retrieval"
+        ]
+        with pytest.raises(PolicyDenied, match="run_evaluation"):
+            await service.request_run(
+                reviewer,
+                benchmark_id=row["benchmark_id"],
+                version=row["version"],
+                release_id=stack["release_id"],
+            )
+        # An unused version its writer may delete.
+        await EvaluationWorkbench(stack["harness"].context).delete_benchmark(
+            reviewer, benchmark_id=row["benchmark_id"], version=row["version"]
+        )
+        assert await service.list_benchmarks(reviewer) == []
+
+    async def test_a_researcher_can_neither_write_nor_read_them(self, stack) -> None:
+        researcher = _as(stack, Role.RESEARCHER)
+        with pytest.raises(PolicyDenied, match="write_benchmarks"):
+            await stack["service"].register_benchmark(
+                researcher, _retrieval_benchmark([str(stack["yeast_id"])])
+            )
+        with pytest.raises(PolicyDenied):
+            await stack["service"].list_benchmarks(researcher)
+
+
+class TestFindingPapers:
+    async def test_an_identifier_finds_its_paper_and_names_it_by_doi(self, stack) -> None:
+        await _give_the_yeast_paper_a_doi(stack)
+        [hit] = await stack["service"].find_papers(stack["steward"], query="10.1234/Yeast")
+        assert hit["found"] and hit["work_id"] == str(stack["yeast_id"])
+        assert hit["ref"] == "doi:10.1234/Yeast"
+        assert hit["title"] == "Lipid production in an oleaginous yeast"
+
+    async def test_title_words_find_included_papers(self, stack) -> None:
+        from lab_assistant.application.reconciliation import refresh_summaries
+
+        await _give_the_yeast_paper_a_doi(stack)
+        # Title search reads the papers' summaries, which reconciliation keeps;
+        # the demo corpus is seeded around it.
+        context = stack["harness"].context
+        async with context.uow_factory() as uow:
+            await refresh_summaries(
+                uow, stack["steward"].workspace_id, [stack["yeast_id"]], now=context.now()
+            )
+            await uow.commit()
+        hits = await stack["service"].find_papers(stack["steward"], query="oleaginous yeast")
+        assert str(stack["yeast_id"]) in {hit["work_id"] for hit in hits}
+
+    async def test_entries_a_case_has_are_described_as_written(self, stack) -> None:
+        await _give_the_yeast_paper_a_doi(stack)
+        found, missing = await stack["service"].find_papers(
+            _as(stack, Role.REVIEWER), refs=("DOI:10.1234/yeast", "pmid:999999")
+        )
+        assert found["ref"] == "DOI:10.1234/yeast" and found["found"]
+        assert missing == {"ref": "pmid:999999", "work_id": None, "found": False}
+
+
+class TestFeedback:
+    QUESTION = "What lipid yield was reported for the engineered strain?"
+
+    async def _rated(self, stack, rating: int) -> Any:
+        steward = stack["steward"]
+        chat = ChatService(stack["harness"].context)
+        session = await chat.create_session(steward, pinned_release_id=stack["release_id"])
+        answer = await chat.ask(steward, session_id=session.id, question=self.QUESTION)
+        await chat.add_feedback(
+            steward, message_id=answer.message.id, rating=rating, comment="not useful"
+        )
+        return answer
+
+    async def test_a_rated_answer_comes_with_its_question_and_cited_papers(self, stack) -> None:
+        await _give_the_yeast_paper_a_doi(stack)
+        answer = await self._rated(stack, 1)
+        await self._rated(stack, 5)
+
+        items = await stack["service"].list_feedback(stack["steward"], not_useful_only=True)
+        [item] = items
+        assert item["question"] == self.QUESTION
+        assert item["answer"] == answer.message.content
+        assert item["useful"] is False and item["comment"] == "not useful"
+        assert item["release_label"]
+        # The cited papers, named as a benchmark case would name them.
+        assert "doi:10.1234/Yeast" in {paper["ref"] for paper in item["cited"]}
+        # Who rated it is not part of what evaluators see.
+        assert "user_id" not in item
+
+        both = await stack["service"].list_feedback(stack["steward"])
+        assert len(both) == 2
+
+    async def test_every_read_is_audited_and_only_evaluators_read(self, stack) -> None:
+        await self._rated(stack, 1)
+        [item] = await stack["service"].list_feedback(stack["steward"])
+        async with stack["harness"].context.uow_factory() as uow:
+            events = await uow.audit.list_events(stack["steward"].workspace_id, limit=20)
+        [read] = [e for e in events if e.reason_code == "evaluation_feedback"]
+        assert read.metadata["feedback_ids"] == [item["id"]]
+        with pytest.raises(PolicyDenied):
+            await stack["service"].list_feedback(_as(stack, Role.REVIEWER))

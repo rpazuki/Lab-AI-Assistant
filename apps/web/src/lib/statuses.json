@@ -297,7 +297,8 @@
     "values": {
       "active": "The template extraction uses now.",
       "blinded": "Its expected answers are hidden from those running and grading it.",
-      "required_for_publishing": "A release must pass this benchmark before it can be published.",
+      "useful": "A member rated this Ask answer useful.",
+      "not_useful": "A member rated this Ask answer not useful: a good source of a benchmark question.",
       "restricted": "Withheld: your role may not see this figure.",
       "excerpt_only": "Only an excerpt of this source may be shown, not its full text.",
       "abstract_only": "From the paper's abstract: its full text could not be fetched, so methods and full results were not read."
@@ -366,8 +367,8 @@
       "evaluation_run_deleted": "A failed or cancelled evaluation run was deleted.",
       "evaluation_review_assigned": "Answers were assigned to a reviewer to grade.",
       "evaluation_review_submitted": "A reviewer graded an answer.",
-      "release_gate_changed": "The benchmarks required for publishing changed.",
-      "release_gate_overridden": "A release was published although a required benchmark had not passed.",
+      "release_gate_changed": "The benchmarks required for publishing changed (from before evaluation stopped gating publishing).",
+      "release_gate_overridden": "A release was published although a required benchmark had not passed (from before evaluation stopped gating publishing).",
       "answer_generated": "Ask wrote an answer.",
       "citation_validation_failed": "An answer cited something it was not allowed to, and the citation was removed.",
       "export_created": "An export package was built.",

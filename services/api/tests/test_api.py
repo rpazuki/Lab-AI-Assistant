@@ -1641,50 +1641,15 @@ class TestBulkImport:
 
 
 class TestEvaluationWorkbench:
-    async def test_a_required_benchmark_blocks_publishing_until_overridden(self, api) -> None:
-        from lab_assistant.application.context import resolve_actor
-        from lab_assistant.domain.states import ReleaseState
-        from lab_assistant.testing import publish_demo_corpus
-
-        harness, client = api["harness"], api["client"]
-        steward = await resolve_actor(
-            harness.context, user_id=api["steward"].id, workspace_id=api["workspace"].id
-        )
-        corpus = await publish_demo_corpus(harness, steward)
-        async with harness.context.uow_factory() as uow:
-            release = await uow.releases.get(steward.workspace_id, corpus.release_id)
-            release.status = ReleaseState.APPROVED
-            await uow.releases.update(release)
-            await uow.commit()
-        headers = _auth(await _login(client, "steward@lab.invalid"))
-        await client.post("/api/v1/evaluation/benchmarks", json=_EVAL_BENCHMARK, headers=headers)
-
-        required = await client.put(
+    async def test_evaluation_has_no_release_gates_to_set(self, api) -> None:
+        """Evaluation never gates publishing: there is nothing to require."""
+        headers = _auth(await _login(api["client"], "steward@lab.invalid"))
+        response = await api["client"].put(
             "/api/v1/evaluation/release-gates",
             json={"benchmark_id": "api-retrieval", "version": "1.0.0"},
             headers=headers,
         )
-        assert [gate["key"] for gate in required.json()["items"]] == ["api-retrieval@1.0.0"]
-        status = await client.get(
-            "/api/v1/evaluation/release-gates",
-            params={"release_id": str(corpus.release_id)},
-            headers=headers,
-        )
-        assert status.json()["status"][0]["passed"] is False
-
-        refused = await client.post(
-            f"/api/v1/corpus-releases/{corpus.release_id}/publish", headers=headers
-        )
-        assert refused.status_code == 422
-        assert refused.json()["context"]["blockers"] == [
-            "evaluation:api-retrieval@1.0.0 has not passed"
-        ]
-        published = await client.post(
-            f"/api/v1/corpus-releases/{corpus.release_id}/publish",
-            json={"override_reason": "gold set is being rewritten"},
-            headers=headers,
-        )
-        assert published.status_code == 200, published.text
+        assert response.status_code in (404, 405)
 
     async def test_reviewers_and_my_reviews_are_listed(self, api) -> None:
         headers = _auth(await _login(api["client"], "steward@lab.invalid"))

@@ -354,6 +354,22 @@ describe("AskClient", () => {
     vi.mocked(api.listSessions).mockResolvedValue({ items: [], next_cursor: null, total: 0 });
   });
 
+  it("says rating shares the answer, and thanks the member once rated", async () => {
+    vi.mocked(api.ask).mockImplementation(async (_session, _question, onEvent) => {
+      onEvent(sourcesEvent([LIPID]));
+      onEvent({ type: "token", data: "It reached 0.42 g/g [E0123456789]." });
+      onEvent(doneEvent(["E0123456789"]));
+    });
+    render(<AskClient />);
+    await askQuestion("yield?");
+    expect(await screen.findByText("Rating shares this answer with evaluators:")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "not useful" }));
+    expect(api.sendFeedback).toHaveBeenCalledWith("m1", 1, "not useful");
+    expect(
+      await screen.findByText("Thank you. This question and answer are now shared with evaluators."),
+    ).toBeInTheDocument();
+  });
+
   it("keeps the sessions in a drawer that opens and closes", async () => {
     render(<AskClient />);
     const toggle = await screen.findByRole("button", { name: /Sessions/ });

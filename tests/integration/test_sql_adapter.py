@@ -918,7 +918,7 @@ class TestEvaluationsOverSql:
         assert finished["per_case"][0]["unresolved_relevant"] == ["pmid:1"]
         assert finished["requested_by"] == user.id
 
-    async def test_reviews_and_release_gates_round_trip(self, sql_stack) -> None:
+    async def test_reviews_and_usage_round_trip(self, sql_stack) -> None:
         from datetime import UTC, datetime
 
         from lab_assistant.domain.chat import ChatMessage, ChatSession, MessageRole
@@ -973,25 +973,6 @@ class TestEvaluationsOverSql:
                     "submitted_at": now,
                 }
             )
-            await uow.evaluations.set_release_gate(
-                {
-                    "workspace_id": workspace.id,
-                    "benchmark_id": "gen",
-                    "version": "1",
-                    "set_by": user.id,
-                    "set_at": now,
-                }
-            )
-            # Requiring a new version replaces the old requirement.
-            await uow.evaluations.set_release_gate(
-                {
-                    "workspace_id": workspace.id,
-                    "benchmark_id": "gen",
-                    "version": "2",
-                    "set_by": user.id,
-                    "set_at": now,
-                }
-            )
             # Usage counts a deleted session's answers.
             await uow.chat.add_session(session)
             await uow.chat.add_message(
@@ -1011,21 +992,13 @@ class TestEvaluationsOverSql:
 
         async with context.uow_factory() as uow:
             [review] = await uow.evaluations.list_reviews(workspace.id, assigned_to=user.id)
-            gates = await uow.evaluations.list_release_gates(workspace.id)
             usage = await uow.chat.usage_by_user(workspace.id)
         assert review["status"] == "submitted"
         assert review["scores"] == {"correctness": 4}
         assert review["flags"] == ["corpus_gap"]
-        assert [(gate["benchmark_id"], gate["version"]) for gate in gates] == [("gen", "2")]
         totals = usage[user.id]
         assert (totals.sessions, totals.answers, totals.total_tokens) == (1, 1, 42)
         assert totals.avg_latency_ms == 400
-
-        async with context.uow_factory() as uow:
-            await uow.evaluations.clear_release_gate(workspace.id, "gen")
-            await uow.commit()
-        async with context.uow_factory() as uow:
-            assert await uow.evaluations.list_release_gates(workspace.id) == []
 
 
 class TestDeletesOverSql:

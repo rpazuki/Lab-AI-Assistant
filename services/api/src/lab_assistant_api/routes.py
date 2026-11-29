@@ -2834,11 +2834,10 @@ async def publish_release(
     actor: CurrentActor,
     container: Container,
     alias: Annotated[str, Query()] = "current",
-    override_reason: Annotated[str | None, Body(embed=True, max_length=500)] = None,
 ) -> dict[str, Any]:
-    """Publish. `override_reason` lets an admin publish past a required benchmark."""
+    """Publish. Evaluation results never block it."""
     switched = await ReleaseService(container.context).publish(
-        actor, release_id=release_id, alias=alias, override_reason=override_reason
+        actor, release_id=release_id, alias=alias
     )
     return {
         "alias": switched.alias,
@@ -3010,6 +3009,48 @@ async def list_benchmarks(actor: CurrentActor, container: Container) -> dict[str
     return {"items": [benchmark_json(row) for row in rows]}
 
 
+@router.get("/evaluation/feedback")
+async def evaluation_feedback(
+    actor: CurrentActor,
+    container: Container,
+    not_useful: Annotated[bool, Query(description="only answers rated not useful")] = False,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    after: Annotated[str | None, Query(description="next_cursor from the previous page")] = None,
+) -> dict[str, Any]:
+    """Ask answers members rated, newest first, with the question each answered.
+
+    Rating an answer shares it with evaluators; each read is audited.
+    """
+    items = await EvaluationService(container.context).list_feedback(
+        actor, limit=limit, before=_history_cursor(after), not_useful_only=not_useful
+    )
+    last = items[-1] if len(items) == limit else None
+    return {
+        "items": items,
+        "next_cursor": f"{last['created_at']}|{last['id']}" if last else None,
+    }
+
+
+@router.get("/evaluation/papers")
+async def find_evaluation_papers(
+    actor: CurrentActor,
+    container: Container,
+    q: Annotated[
+        str, Query(max_length=300, description="title words, or a DOI, PMID or PMCID")
+    ] = "",
+    ref: Annotated[
+        list[str] | None,
+        Query(description="relevant entries a case already has, to describe; repeatable"),
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> dict[str, Any]:
+    """Papers to name in a benchmark case, found by title or identifier."""
+    items = await EvaluationService(container.context).find_papers(
+        actor, query=q, refs=tuple(ref or ()), limit=limit
+    )
+    return {"items": items}
+
+
 @router.post(
     "/evaluation/benchmarks",
     status_code=201,
@@ -3134,40 +3175,6 @@ async def compare_evaluation_runs(
     )
 
 
-class ReleaseGateRequest(BaseModel):
-    benchmark_id: str = Field(min_length=1, max_length=200)
-    #: The version to require; null stops requiring the benchmark.
-    version: str | None = Field(default=None, max_length=100)
-
-
-@router.get("/evaluation/release-gates")
-async def list_release_gates(
-    actor: CurrentActor,
-    container: Container,
-    release_id: Annotated[UUID | None, Query()] = None,
-) -> dict[str, Any]:
-    """The required benchmarks; with `release_id`, whether that release passes each."""
-    workbench = EvaluationWorkbench(container.context)
-    gates = await workbench.list_release_gates(actor)
-    body: dict[str, Any] = {"items": [_gate_json(gate) for gate in gates]}
-    if release_id is not None:
-        body["status"] = await workbench.gate_status(actor, release_id=release_id)
-    return body
-
-
-@router.put(
-    "/evaluation/release-gates",
-    dependencies=[requires(InstallationCapability.PUBLISH_RELEASES)],
-)
-async def set_release_gate(
-    actor: CurrentActor, container: Container, payload: ReleaseGateRequest = Body(...)
-) -> dict[str, Any]:
-    gates = await EvaluationWorkbench(container.context).set_release_gate(
-        actor, benchmark_id=payload.benchmark_id, version=payload.version
-    )
-    return {"items": [_gate_json(gate) for gate in gates]}
-
-
 class ReviewAssignmentRequest(BaseModel):
     reviewer_ids: list[UUID] = Field(min_length=1, max_length=50)
     sample_size: int = Field(default=10, ge=1, le=200)
@@ -3268,17 +3275,6 @@ async def submit_evaluation_review(
         comment=payload.comment,
         suggested_answer=payload.suggested_answer,
     )
-
-
-def _gate_json(gate: dict[str, Any]) -> dict[str, Any]:
-    set_at = gate.get("set_at")
-    return {
-        "benchmark_id": gate["benchmark_id"],
-        "version": gate["version"],
-        "key": f"{gate['benchmark_id']}@{gate['version']}",
-        "set_by": str(gate["set_by"]) if gate.get("set_by") else None,
-        "set_at": set_at.isoformat() if isinstance(set_at, datetime) else set_at,
-    }
 
 
 # ── operations ──────────────────────────────────────────────────────────────

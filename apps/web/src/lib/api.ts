@@ -19,6 +19,8 @@ import type {
   Benchmark,
   BulkRelevanceResult,
   CitationContext,
+  EvaluationFeedback,
+  EvaluationPaper,
   CreatedInvitation,
   InvitationEmailSetting,
   PlanFilters,
@@ -36,7 +38,6 @@ import type {
   ExtractionEstimate,
   ExtractionRun,
   ExtractionTemplate,
-  GateStatus,
   IdentityConflict,
   IdentityConflictPage,
   Invitation,
@@ -53,7 +54,6 @@ import type {
   QueueTask,
   Release,
   ReleaseChanges,
-  ReleaseGate,
   Reviewer,
   ReviewItem,
   ReviewStep,
@@ -912,14 +912,11 @@ export const reindexRelease = (releaseId: string) =>
     { method: "POST" },
   );
 
-/** Publish. `overrideReason` lets an admin publish past a required benchmark. */
-export const publishRelease = (releaseId: string, alias = "current", overrideReason?: string) =>
+/** Publish. Evaluation results never block it. */
+export const publishRelease = (releaseId: string, alias = "current") =>
   request<{ alias: string; release_id: string; previous_release_id: string | null }>(
     `/corpus-releases/${releaseId}/publish?alias=${encodeURIComponent(alias)}`,
-    {
-      method: "POST",
-      body: overrideReason ? JSON.stringify({ override_reason: overrideReason }) : undefined,
-    },
+    { method: "POST" },
   );
 
 export const rollbackRelease = (alias = "current") =>
@@ -1133,6 +1130,28 @@ export const registerBenchmark = (definition: unknown) =>
     body: JSON.stringify(definition),
   });
 
+/** Ask answers members rated, newest first, with the question each answered. */
+export const listEvaluationFeedback = (
+  options: { notUseful?: boolean; after?: string | null; limit?: number } = {},
+) =>
+  request<{ items: EvaluationFeedback[]; next_cursor: string | null }>(
+    `/evaluation/feedback${queryString({
+      not_useful: options.notUseful ? "true" : undefined,
+      after: options.after,
+      limit: options.limit,
+    })}`,
+  );
+
+/** Papers to name in a case: found by title words or an identifier, or described by `refs`. */
+export function findEvaluationPapers(options: { q?: string; refs?: string[]; limit?: number }) {
+  const query = new URLSearchParams();
+  if (options.q) query.set("q", options.q);
+  for (const ref of options.refs ?? []) query.append("ref", ref);
+  if (options.limit) query.set("limit", String(options.limit));
+  const text = query.toString();
+  return request<{ items: EvaluationPaper[] }>(`/evaluation/papers${text ? `?${text}` : ""}`);
+}
+
 export const getBenchmark = (benchmarkId: string, version: string) =>
   request<Benchmark>(
     `/evaluation/benchmarks/${encodeURIComponent(benchmarkId)}/${encodeURIComponent(version)}`,
@@ -1173,18 +1192,6 @@ export const compareEvaluationRuns = (baseId: string, candidateId: string) =>
   );
 
 /** The benchmarks publishing requires; with a release, whether it passes each. */
-export const listReleaseGates = (releaseId?: string) =>
-  request<{ items: ReleaseGate[]; status?: GateStatus[] }>(
-    `/evaluation/release-gates${releaseId ? `?release_id=${encodeURIComponent(releaseId)}` : ""}`,
-  );
-
-/** Require a benchmark version for publishing; `version: null` stops requiring it. */
-export const setReleaseGate = (benchmarkId: string, version: string | null) =>
-  request<{ items: ReleaseGate[] }>("/evaluation/release-gates", {
-    method: "PUT",
-    body: JSON.stringify({ benchmark_id: benchmarkId, version }),
-  });
-
 export const listEvaluationReviewers = () =>
   request<{ items: Reviewer[] }>("/evaluation/reviewers").then((body) => body.items);
 

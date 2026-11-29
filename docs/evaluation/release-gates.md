@@ -1,61 +1,55 @@
 Status: active
 Owner: data steward
-Last verified: 2026-11-20
-Source of truth: `packages/python/lab_assistant/domain/release.py`
+Last verified: 2026-11-29
+Source of truth: `packages/python/lab_assistant/domain/release.py`, `application/releases.py`
 
 # Release gates
 
-A release cannot be published until an evaluation run over **that release** clears its
-gates. The report's digest is recorded in the manifest.
+**Evaluation never blocks publishing, at any stage.** No benchmark can be required
+for publishing, no evaluation result is checked when a release is published, and
+there is nothing to override. A run's result informs the steward who approves a
+release, who decides.
 
-## Gate structure
+What does stop a release is its own validation, described below.
 
-| Suite | Gate kind | Default posture |
-|---|---|---|
-| policy probes | hard | any leak fails, unconditionally |
-| citation resolution | hard | every handle in every sampled answer must resolve |
-| span verification | hard | every included span verifies under the current normalisation version |
-| retrieval recall@10 | threshold | set per collection; not lower than the previous published release without a recorded reason |
-| citation precision | threshold | per collection |
-| extraction precision, abstention correctness | threshold | per template |
-| answer latency p95 | threshold | operational, not scientific |
+## The release's own gates
 
-**Hard gates have no threshold and no override.** A policy leak, an unresolvable
-citation, or an unverifiable span is a defect, not a number to negotiate.
+**Validate** on the Releases page checks the release itself and records each gate in
+its `gate_results`. Publishing refuses while any is false (`publish_blockers` in
+`domain/release.py`):
 
-Thresholds are **per collection**, stored in the scope version. A methods-heavy corpus
-and an abstract-only corpus should not share a recall target.
+| Gate | Holds when |
+|---|---|
+| `relational_integrity` | every item points at rows that exist |
+| `evidence_span_validity` | every included evidence span verifies under the current normalisation version |
+| `access_policy_completeness` | every item carries the access policy it is served under |
+| `identity_conflict_absence` | no included paper is in an unresolved identity conflict |
+| `required_review_status` | the claims the release includes are reviewed |
+| `deterministic_manifest_hash` | the manifest hashes the same when built again |
+| `non_empty` | the release contains something |
 
-## Regression rule
+Publishing also needs an approver recorded and the search index of every embedding
+profile ready. None of these has an override: each is a defect in the release, not a
+number to negotiate. `publish_blockers` names every failure at once.
 
-A threshold gate compares against the previous published release as well as its
-absolute floor. A drop is a blocker unless a steward records a reason — usually "the
-corpus grew into harder material", which is legitimate and should be written down.
+## Evaluation results
 
-## Who decides
+An evaluation run measures one release against one benchmark
+([methodology](methodology.md)). Its **gates** are its own pass or fail: each metric
+against the threshold the benchmark sets (`retrieval:recall@5`,
+`generation:citation_validity`), plus the checks with no threshold
+(`generation:no_unsupported_citations`, and `policy:zero_leakage`, which fails on any
+leak). A run that "failed gates" is a finding about that release for whoever approves
+it to read. It does not change what may be published.
 
-The steward approving a release. The gate makes the numbers unavoidable; it does not
-replace the judgement. A gate that can be silently bypassed is decoration, and one that
-cannot be consciously overridden with a recorded reason gets bypassed by other means.
+Comparing a run on the new release with one on the release being served, on the same
+benchmark, is how a steward sees whether the new release is better before approving
+it. See [methodology](methodology.md).
 
-## When a gate fails
+## History
 
-`publish_blockers` names every failure at once, with the metric, the observed value,
-the threshold, and the report digest. Fix the corpus, the template, or the parameters —
-then re-run evaluation and re-validate. Editing the threshold is a recorded change to
-the scope version, visible in the release manifest, not a quiet fix.
-
-## Required benchmarks
-
-A data steward can mark a registered benchmark version **required for publishing** on
-the Evaluation page (`PUT /api/v1/evaluation/release-gates`). Publishing a release then
-needs, for every required benchmark, a run against *that* release that succeeded with
-every gate true. The check is made when publishing, beside the release's own blockers
-(`application/release_gates.py`), and the Releases page shows each approved release's
-standing against every requirement.
-
-This is the one gate an admin may **consciously override**: publishing with an
-`override_reason` succeeds, and writes a `release_gate_overridden` audit event with the
-reason and the unmet benchmarks. Only an admin may do it, and it applies to one publish
-— the next release is gated again. Hard gates and the release's own blockers have no
-override.
+Until 2026-11-29 a steward could mark a benchmark version required for publishing,
+and an admin could publish past it with a recorded reason. That was removed: the audit
+log keeps the `release_gate_changed` and `release_gate_overridden` events recorded
+before then, and the table that held the requirements (`release_gate_benchmarks`) is
+no longer read.

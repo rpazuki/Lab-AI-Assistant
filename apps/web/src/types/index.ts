@@ -864,23 +864,6 @@ export interface DiscoveryRun {
   metrics: Record<string, unknown>;
 }
 
-export interface ReleaseGate {
-  benchmark_id: string;
-  version: string;
-  key: string;
-  set_by: string | null;
-  set_at: string | null;
-}
-
-export interface GateStatus {
-  benchmark_id: string;
-  version: string;
-  key: string;
-  passed: boolean;
-  run_id: string | null;
-  run_status: string | null;
-}
-
 export interface RunComparison {
   base: { id: string; benchmark: string; release_id: string };
   candidate: { id: string; benchmark: string; release_id: string };
@@ -983,4 +966,43 @@ export interface WorkingSheet {
   long_form: Record<string, string>[];
   /** One page of rows; `total` counts every row the search keeps. */
   wide: { columns: string[]; rows: Record<string, string>[]; total: number; next_cursor: string | null };
+}
+
+/** A paper a benchmark case can name as relevant. */
+export interface EvaluationPaper {
+  /** How the case names it: "doi:10.…", "pmid:…", or as already written. */
+  ref: string | null;
+  work_id: string | null;
+  /** False when this installation holds no such paper: a run counts it as a miss. */
+  found: boolean;
+  title?: string | null;
+  year?: number | null;
+  journal?: string | null;
+  authors?: string[];
+  more_authors?: number;
+  doi?: string | null;
+  pmid?: string | null;
+  pmcid?: string | null;
+}
+
+/** An Ask answer a member rated: shared with evaluators by rating it. */
+export interface EvaluationFeedback {
+  id: string;
+  message_id: string;
+  rating: number;
+  useful: boolean;
+  comment: string | null;
+  created_at: string | null;
+  question: string | null;
+  answer: string | null;
+  release_label: string | null;
+  /** The papers the answer cited, named as a benchmark case names them. */
+  cited: {
+    handle: string;
+    ref: string | null;
+    title: string | null;
+    year: number | null;
+    journal: string | null;
+    withheld: boolean;
+  }[];
 }

@@ -19,7 +19,7 @@ a control.
 | `.../adapters/models/` | security owner | is the transfer policy evaluated before the call? |
 | `database/migrations/` | technical owner + operator | forward-only? Tested on populated data? Does the running release still work? |
 | `configs/examples/templates/` | data steward | is the scientific purpose, exclusion set, and evidence standard right? |
-| `benchmarks/` | data steward | would this case change a release gate? |
+| `benchmarks/` | data steward | would this case change what a run reports? |
 | `infra/`, `scripts/` | operator | is it idempotent? Does it print a secret? |
 | `docs/architecture/adr/` | technical owner | is an accepted ADR being edited rather than superseded? |
 

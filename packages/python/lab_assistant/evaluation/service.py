@@ -51,6 +51,7 @@ __all__ = [
     "EvaluationHandler",
     "EvaluationService",
     "benchmark_json",
+    "require_benchmark_reader",
     "run_json",
 ]
 
@@ -79,6 +80,12 @@ MAX_CASES = 500
 _SCHEMES = {scheme.value: scheme for scheme in IdentifierScheme}
 
 
+def require_benchmark_reader(actor: ActorContext) -> None:
+    """Benchmarks are read by those who write them and by those who run them."""
+    if not (actor.has(Capability.WRITE_BENCHMARKS) or actor.has(Capability.RUN_EVALUATION)):
+        actor.require(Capability.WRITE_BENCHMARKS)
+
+
 class EvaluationService:
     def __init__(
         self, context: ServiceContext, orchestrator: TaskOrchestrator | None = None
@@ -93,8 +100,9 @@ class EvaluationService:
         """Register one benchmark version. Returns the row and whether it was new.
 
         Registering identical content again is a no-op, so an upload can be retried.
+        Writing a benchmark is its own grant: a reviewer may write one and not run it.
         """
-        self._require(actor)
+        self._require_author(actor)
         benchmark = _parse_benchmark(definition)
         context = self._context
         async with context.uow_factory() as uow:
@@ -149,7 +157,7 @@ class EvaluationService:
         A version with runs cannot be deleted, and the runs list is paged, so the
         page cannot tell from the runs it shows.
         """
-        actor.require(Capability.RUN_EVALUATION)
+        require_benchmark_reader(actor)
         ws = actor.workspace_id
         async with self._context.uow_factory() as uow:
             rows = await uow.evaluations.list_benchmarks(ws)
@@ -168,12 +176,182 @@ class EvaluationService:
     async def get_benchmark(
         self, actor: ActorContext, *, benchmark_id: str, version: str
     ) -> dict[str, Any]:
-        actor.require(Capability.RUN_EVALUATION)
+        require_benchmark_reader(actor)
         async with self._context.uow_factory() as uow:
             row = await uow.evaluations.get_benchmark(actor.workspace_id, benchmark_id, version)
         if row is None:
             raise NotFound(f"benchmark {benchmark_id}@{version} is not registered")
         return row
+
+    # ── papers a case names ─────────────────────────────────────────────────
+    async def find_papers(
+        self,
+        actor: ActorContext,
+        *,
+        query: str = "",
+        refs: tuple[str, ...] = (),
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        """Papers for a case's relevant list, as people know them.
+
+        With ``query``: a DOI, PMID or PMCID finds that paper, wherever it is in
+        the collection; words find included papers whose titles hold all of them.
+        With ``refs``: each relevant entry a case already has, described, so an
+        editor can show the paper rather than the identifier. An entry this
+        installation does not hold comes back ``found: false``: it would count as
+        a miss in a run.
+        """
+        from lab_assistant.application.bulk_import import identifiers_in_text
+        from lab_assistant.application.retrieval import work_label
+        from lab_assistant.domain.review import CandidateFilter
+        from lab_assistant.domain.states import RelevanceState
+
+        require_benchmark_reader(actor)
+        ws = actor.workspace_id
+        text = query.strip()
+        async with self._context.uow_factory() as uow:
+            hits: list[tuple[str | None, str | None]] = []
+            if refs:
+                for ref in refs[:200]:
+                    hits.append((ref, await _resolve_key(uow, ws, ref)))
+            elif text:
+                keys = identifiers_in_text(text)
+                if not keys and text.isdigit():
+                    keys = [f"pmid:{text}"]
+                if keys:
+                    for key in keys[:limit]:
+                        hits.append((key, await _resolve_key(uow, ws, key)))
+                else:
+                    words = tuple(word for word in text.replace(",", " ").split() if len(word) > 1)
+                    if words:
+                        rule = CandidateFilter(title_words=words, relevance=RelevanceState.INCLUDED)
+                        works = await uow.works.filter_works(ws, rule, limit=limit, after_id=None)
+                        hits.extend((None, str(work.id)) for work in works)
+            results: list[dict[str, Any]] = []
+            for ref, work_id in hits:
+                if work_id is None:
+                    results.append({"ref": ref, "work_id": None, "found": False})
+                    continue
+                label = await work_label(uow, ws, UUID(work_id))
+                best = (
+                    f"doi:{label['doi']}"
+                    if label.get("doi")
+                    else f"pmid:{label['pmid']}"
+                    if label.get("pmid")
+                    else f"pmcid:{label['pmcid']}"
+                    if label.get("pmcid")
+                    else work_id
+                )
+                results.append(
+                    {
+                        # A ref a case already has is kept as written; a hit is
+                        # named by its strongest identifier, as a person would.
+                        "ref": ref if refs else best,
+                        "work_id": work_id,
+                        "found": True,
+                        "title": label.get("title"),
+                        "year": label.get("year"),
+                        "journal": label.get("journal"),
+                        "authors": list(label.get("authors") or [])[:3],
+                        "more_authors": max(0, len(label.get("authors") or []) - 3),
+                        "doi": label.get("doi"),
+                        "pmid": label.get("pmid"),
+                        "pmcid": label.get("pmcid"),
+                    }
+                )
+        return results
+
+    # ── what members said about answers ─────────────────────────────────────
+    async def list_feedback(
+        self,
+        actor: ActorContext,
+        *,
+        limit: int = 20,
+        before: tuple[datetime, UUID] | None = None,
+        not_useful_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Ask answers members rated, newest first, each with what it answered.
+
+        A member who rates an answer shares that question and answer with the
+        people who evaluate the corpus (the Ask page says so beside the buttons):
+        an answer marked not useful is where a benchmark question comes from. Who
+        rated it is not shown; it is not needed to judge the answer.
+
+        The cited papers are judged with the evaluator's own access, exactly as a
+        reopened answer is, and every read is recorded in the audit log.
+        """
+        self._require(actor)
+        context = self._context
+        ws = actor.workspace_id
+        chat = ChatService(context)
+        async with context.uow_factory() as uow:
+            rows = await uow.chat.list_feedback(
+                ws, limit=limit, before=before, max_rating=1 if not_useful_only else None
+            )
+            answers = {}
+            questions: dict[UUID, str | None] = {}
+            for row in rows:
+                if row.message_id in answers:
+                    continue
+                message = await uow.chat.get_message(ws, row.message_id)
+                if message is None:
+                    continue
+                answers[row.message_id] = message
+                history = await uow.chat.list_messages(ws, message.session_id)
+                position = next((i for i, m in enumerate(history) if m.id == message.id), None)
+                earlier = history[:position] if position is not None else []
+                asked = next((m for m in reversed(earlier) if m.role.value == "user"), None)
+                questions[row.message_id] = asked.content if asked is not None else None
+        described = await chat.describe_answers(actor, list(answers.values()))
+
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            message = answers.get(row.message_id)
+            shown = described.get(row.message_id, {}) if message is not None else {}
+            cited_handles = {c.handle for c in message.citations} if message is not None else set()
+            cited = [
+                {
+                    "handle": source.get("handle"),
+                    "ref": _best_ref(source),
+                    "title": source.get("title"),
+                    "year": source.get("year"),
+                    "journal": source.get("journal"),
+                    "withheld": bool(source.get("withheld")),
+                }
+                for source in shown.get("sources", [])
+                if source.get("handle") in cited_handles
+            ]
+            items.append(
+                {
+                    "id": str(row.id),
+                    "message_id": str(row.message_id),
+                    "rating": row.rating,
+                    "useful": row.rating >= 4,
+                    "comment": row.comment,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                    "question": questions.get(row.message_id),
+                    "answer": message.content if message is not None else None,
+                    "release_label": shown.get("release_label"),
+                    "cited": cited,
+                }
+            )
+        if items:
+            async with context.uow_factory() as uow:
+                await uow.audit.append(
+                    context.audit.build(
+                        workspace_id=ws,
+                        actor_type=ActorType.USER,
+                        actor_id=actor.user_id,
+                        action=AuditAction.MEMBER_CHAT_READ,
+                        subject_type="workspace",
+                        subject_id=ws,
+                        previous_hash=await uow.audit.latest_hash(ws),
+                        reason_code="evaluation_feedback",
+                        metadata={"feedback_ids": [item["id"] for item in items]},
+                    )
+                )
+                await uow.commit()
+        return items
 
     # ── runs ────────────────────────────────────────────────────────────────
     async def request_run(
@@ -290,10 +468,14 @@ class EvaluationService:
         return run
 
     def _require(self, actor: ActorContext) -> None:
-        # Evaluation gates releases, so it belongs where releases are made. A reader
-        # also runs no workers, and a run it queued would wait forever.
+        # Evaluation measures the releases made here. A reader runs no workers, and
+        # a run it queued would wait forever.
         self._context.require_installation(InstallationCapability.PUBLISH_RELEASES)
         actor.require(Capability.RUN_EVALUATION)
+
+    def _require_author(self, actor: ActorContext) -> None:
+        self._context.require_installation(InstallationCapability.PUBLISH_RELEASES)
+        actor.require(Capability.WRITE_BENCHMARKS)
 
 
 class EvaluationHandler:
@@ -466,6 +648,14 @@ class EvaluationHandler:
         if user is None or workspace is None:
             return None
         return await resolve_actor(self._context, user_id=user.id, workspace_id=workspace.id)
+
+
+def _best_ref(source: dict[str, Any]) -> str | None:
+    """A paper as a benchmark case names it: its strongest identifier."""
+    for scheme in ("doi", "pmid", "pmcid"):
+        if source.get(scheme):
+            return f"{scheme}:{source[scheme]}"
+    return str(source["work_id"]) if source.get("work_id") else None
 
 
 async def _resolve_key(uow: Any, workspace_id: UUID, key: str) -> str | None:

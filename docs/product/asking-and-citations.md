@@ -54,6 +54,7 @@ yourself.
 
 ## Feedback
 
-Rating an answer is worth doing. Ratings are stored against the message with its
-release and retrieval parameters, so a pattern of bad answers becomes a benchmark case
-rather than a memory.
+Rating an answer is worth doing. A rating shares that question and answer with the
+people who evaluate the corpus, without your name: they read rated answers on the
+Evaluation page, and an answer marked not useful is the usual start of a benchmark
+question, so a pattern of bad answers becomes a test rather than a memory.

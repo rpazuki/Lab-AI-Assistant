@@ -568,6 +568,16 @@ function TurnCard({
     [turn.sources],
   );
   const [copied, setCopied] = useState<string | null>(null);
+  const [rated, setRated] = useState<string | null>(null);
+
+  async function rate(rating: number, comment?: string) {
+    try {
+      await sendFeedback(turn.messageId!, rating, comment);
+      setRated("Thank you. This question and answer are now shared with evaluators.");
+    } catch {
+      setRated("The rating was not saved; try again.");
+    }
+  }
   const exportable = () => answerAsMarkdown(turn);
 
   async function copy() {
@@ -694,21 +704,30 @@ function TurnCard({
               {copied ? <span role="status">{copied}</span> : null}
             </span>
           ) : null}
-          <span className="ml-auto flex gap-3">
-            <button
-              type="button"
-              className="text-link underline hover:no-underline"
-              onClick={() => void sendFeedback(turn.messageId!, 5)}
-            >
-              useful
-            </button>
-            <button
-              type="button"
-              className="text-link underline hover:no-underline"
-              onClick={() => void sendFeedback(turn.messageId!, 1, "not useful")}
-            >
-              not useful
-            </button>
+          <span className="ml-auto flex flex-wrap items-center justify-end gap-3">
+            {rated ? (
+              <span role="status">{rated}</span>
+            ) : (
+              <>
+                <span title="Rating shares this question and answer with the people who evaluate the corpus, without your name.">
+                  Rating shares this answer with evaluators:
+                </span>
+                <button
+                  type="button"
+                  className="text-link underline hover:no-underline"
+                  onClick={() => void rate(5)}
+                >
+                  useful
+                </button>
+                <button
+                  type="button"
+                  className="text-link underline hover:no-underline"
+                  onClick={() => void rate(1, "not useful")}
+                >
+                  not useful
+                </button>
+              </>
+            )}
           </span>
         </footer>
       ) : null}

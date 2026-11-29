@@ -190,7 +190,6 @@ class MemoryDatabase:
     evaluation_runs: dict[str, dict[str, Any]] = field(default_factory=dict)
     benchmarks: dict[tuple[str, str, str], dict[str, Any]] = field(default_factory=dict)
     evaluation_reviews: dict[str, dict[str, Any]] = field(default_factory=dict)
-    release_gates: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     #: Per-stage leases, tracked by task id rather than as a counter. Rows here
     #: are mutated in place, so "what state was this task in before?" is not a
     #: question this store can answer — a counter would leak on every update.
@@ -2271,8 +2270,20 @@ class _Chat:
     async def add_feedback(self, feedback: Feedback) -> None:
         self._db.feedback[feedback.id] = feedback
 
-    async def list_feedback(self, workspace_id: UUID, *, limit: int = 100) -> list[Feedback]:
-        return [f for f in self._db.feedback.values() if f.workspace_id == workspace_id][:limit]
+    async def list_feedback(
+        self,
+        workspace_id: UUID,
+        *,
+        limit: int = 100,
+        before: tuple[datetime, UUID] | None = None,
+        max_rating: int | None = None,
+    ) -> list[Feedback]:
+        rows = [
+            f
+            for f in self._db.feedback.values()
+            if f.workspace_id == workspace_id and (max_rating is None or f.rating <= max_rating)
+        ]
+        return newest_page(rows, lambda f: f.created_at, lambda f: f.id, limit, before)
 
     async def usage_by_user(
         self, workspace_id: UUID, *, user_ids: Sequence[UUID] | None = None
@@ -2444,18 +2455,6 @@ class _Evaluations:
             and (assigned_to is None or str(row["assigned_to"]) == str(assigned_to))
         ]
         return sorted(rows, key=lambda row: row.get("_sequence", 0))
-
-    async def list_release_gates(self, workspace_id: UUID) -> list[dict[str, Any]]:
-        return sorted(
-            (row for key, row in self._db.release_gates.items() if key[0] == str(workspace_id)),
-            key=lambda row: row["benchmark_id"],
-        )
-
-    async def set_release_gate(self, gate: dict[str, Any]) -> None:
-        self._db.release_gates[(str(gate["workspace_id"]), gate["benchmark_id"])] = dict(gate)
-
-    async def clear_release_gate(self, workspace_id: UUID, benchmark_id: str) -> None:
-        self._db.release_gates.pop((str(workspace_id), benchmark_id), None)
 
     async def delete_run(self, workspace_id: UUID, run_id: UUID) -> None:
         run = self._db.evaluation_runs.get(str(run_id))

@@ -31,7 +31,7 @@ const ALL = [
   "ask", "search", "manage_scope", "run_discovery", "decide_identity", "decide_rights",
   "acquire", "upload_asset", "review_parse", "run_extraction", "review_claims",
   "manage_release", "approve_release", "export", "view_analytics", "manage_members",
-  "manage_policy", "view_operations", "run_evaluation",
+  "manage_policy", "view_operations", "run_evaluation", "write_benchmarks",
 ];
 
 const sections = () =>

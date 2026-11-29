@@ -1,4 +1,4 @@
-"""The evaluation workbench: cancel, compare, gate releases, review by hand.
+"""The evaluation workbench: cancel, compare, review by hand.
 
 ``service.py`` registers benchmarks and queues runs; this module is what people do
 with the runs afterwards.
@@ -9,9 +9,9 @@ with the runs afterwards.
 * **Compare** puts two runs of the same benchmark side by side: every metric with
   its difference, every gate, and the cases whose measurements changed. Runs of
   different benchmarks are refused, because their cases are different questions.
-* **Release gates** name the benchmark versions a release must pass before it is
-  published. The check itself is ``application/release_gates.py``, beside
-  publishing.
+* **Nothing here gates publishing.** A run's gates are its own pass or fail
+  against the benchmark's thresholds; they inform the steward who approves a
+  release and never block it, at any stage.
 * **Human review** samples cases of a generation run and assigns them to
   reviewers, who grade each answer on the predecessor's form: five 1-5 scores,
   issue flags, confidence, a comment, a suggested answer. The grades are kept
@@ -26,7 +26,6 @@ from typing import Any
 from uuid import UUID
 
 from lab_assistant.application.context import ActorContext, ServiceContext
-from lab_assistant.application.release_gates import evaluation_gate_status
 from lab_assistant.contracts.errors import (
     NotFound,
     PolicyDenied,
@@ -214,12 +213,15 @@ class EvaluationWorkbench:
     async def delete_benchmark(
         self, actor: ActorContext, *, benchmark_id: str, version: str
     ) -> None:
-        """Delete a benchmark version no run measured against and no gate requires.
+        """Delete a benchmark version no run measured against.
 
         Versions are immutable so that a run's checksum always names what it was
         measured against; with no run, there is nothing for the version to explain.
+        Its writers may delete it, as those who run evaluations may.
         """
-        self._require(actor)
+        self._context.require_installation(InstallationCapability.PUBLISH_RELEASES)
+        if not actor.has(Capability.RUN_EVALUATION):
+            actor.require(Capability.WRITE_BENCHMARKS)
         context = self._context
         key = f"{benchmark_id}@{version}"
         async with context.uow_factory() as uow:
@@ -234,13 +236,6 @@ class EvaluationWorkbench:
             if any(run.get("benchmark") == key for run in runs):
                 raise StateTransitionError(
                     "evaluation runs measured against this version; it cannot be deleted"
-                )
-            if any(
-                gate["benchmark_id"] == benchmark_id and gate["version"] == version
-                for gate in await uow.evaluations.list_release_gates(actor.workspace_id)
-            ):
-                raise StateTransitionError(
-                    "publishing requires this version; remove it from the release gates first"
                 )
             await uow.evaluations.delete_benchmark(actor.workspace_id, benchmark_id, version)
             await self._audit(
@@ -349,55 +344,6 @@ class EvaluationWorkbench:
             "unchanged_cases": len(set(base_cases) & set(candidate_cases))
             - sum(1 for case in cases if case["only_in"] is None),
         }
-
-    # ── release gates ───────────────────────────────────────────────────────
-    async def list_release_gates(self, actor: ActorContext) -> list[dict[str, Any]]:
-        actor.require(Capability.RUN_EVALUATION)
-        async with self._context.uow_factory() as uow:
-            return await uow.evaluations.list_release_gates(actor.workspace_id)
-
-    async def set_release_gate(
-        self, actor: ActorContext, *, benchmark_id: str, version: str | None
-    ) -> list[dict[str, Any]]:
-        """Require a benchmark version for publishing, or stop requiring it (``None``)."""
-        self._require(actor)
-        actor.require(Capability.APPROVE_RELEASE)
-        context = self._context
-        async with context.uow_factory() as uow:
-            if version is None:
-                await uow.evaluations.clear_release_gate(actor.workspace_id, benchmark_id)
-            else:
-                if (
-                    await uow.evaluations.get_benchmark(actor.workspace_id, benchmark_id, version)
-                    is None
-                ):
-                    raise NotFound(f"benchmark {benchmark_id}@{version} is not registered")
-                await uow.evaluations.set_release_gate(
-                    {
-                        "workspace_id": actor.workspace_id,
-                        "benchmark_id": benchmark_id,
-                        "version": version,
-                        "set_by": actor.user_id,
-                        "set_at": context.now(),
-                    }
-                )
-            await self._audit(
-                uow,
-                actor,
-                action=AuditAction.RELEASE_GATE_CHANGED,
-                subject_type="benchmark",
-                subject_id=None,
-                reason_code="required" if version else "no_longer_required",
-                metadata={"benchmark_id": benchmark_id, "version": version},
-            )
-            await uow.commit()
-            return await uow.evaluations.list_release_gates(actor.workspace_id)
-
-    async def gate_status(self, actor: ActorContext, *, release_id: UUID) -> list[dict[str, Any]]:
-        actor.require(Capability.RUN_EVALUATION)
-        async with self._context.uow_factory() as uow:
-            statuses = await evaluation_gate_status(uow, actor.workspace_id, release_id)
-        return [status.as_dict() for status in statuses]
 
     # ── human review ────────────────────────────────────────────────────────
     async def assign_reviews(

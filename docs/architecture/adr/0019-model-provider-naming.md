@@ -47,7 +47,8 @@ what extraction and chat record as model lineage.
 - Documentation that names a model can be checked against `Settings` — and the
   predecessor's phantom model string is not carried forward.
 - Changing the production model is an `.env` change plus a re-run of the generation
-  benchmark, because citation validity is model-sensitive and is a release gate.
+  benchmark, because citation validity is model-sensitive and the approver reads it
+  before publishing.
 
 ## Alternatives considered
 

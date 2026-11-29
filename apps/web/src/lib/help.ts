@@ -233,9 +233,9 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
           },
           {
             title: "How to delete an evaluation run or a benchmark",
-            needs: "A failed or cancelled run whose answers were not assigned for review; a benchmark version no run measured against and publishing does not require.",
+            needs: "A failed or cancelled run whose answers were not assigned for review; a benchmark version no run measured against.",
             steps: ["On **Evaluation**, select **Delete** on the run or the benchmark version."],
-            note: "A succeeded run is evidence for publishing and comparisons, even when its gates failed.",
+            note: "A succeeded run is a record for comparisons, even when its gates failed.",
           },
           {
             title: "How to delete an invitation",
@@ -352,7 +352,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         id: "feedback",
         title: "Telling us whether an answer helped",
         about: [
-          "Under each finished answer you can mark it **useful** or **not useful**. Feedback goes to the people who maintain the corpus and the evaluation benchmarks, and is how weak areas are found.",
+          "Under each finished answer you can mark it **useful** or **not useful**. Rating shares that question and answer with the people who evaluate the corpus, without your name, and is how weak areas are found: an answer marked not useful often becomes a benchmark question.",
         ],
         howTos: [
           {
@@ -1074,9 +1074,9 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     title: "Evaluation",
     href: "/evaluation",
     icon: "evaluation",
-    anyOf: ["run_evaluation"],
-    audience: STEWARD,
-    summary: "Measure a release with benchmarks, compare runs, gate publishing, and review answers by hand.",
+    anyOf: ["run_evaluation", "write_benchmarks"],
+    audience: "Data stewards and admins run evaluations; reviewers may also write benchmarks.",
+    summary: "Write benchmarks, measure a release with them, compare runs, turn Ask feedback into questions, and review answers by hand.",
     sections: [
       {
         id: "benchmarks",
@@ -1084,24 +1084,24 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         title: "Benchmarks",
         about: [
           "A benchmark is a set of questions with what a good result looks like: for retrieval, the papers that should be found; for generation, questions whose answers are checked; for policy, probes that must not see restricted material.",
-          "A registered version never changes. To correct a gold answer, edit the benchmark and register the edit as the next version.",
+          "A registered version never changes. To correct a gold answer, edit the benchmark and register the edit as the next version. Reviewers may write benchmarks too; running them is for data stewards and admins.",
         ],
         howTos: [
           {
             title: "How to write a benchmark",
-            needs: STEWARD,
+            needs: "Reviewers, data stewards and admins.",
             steps: [
               "Under **Benchmarks**, select **Write one**.",
               "Give it a **Benchmark id**, a **Kind** and a **Description**.",
-              "For each question, give a **Case id**, the **Question** and, for retrieval, the relevant papers (doi:…, pmid:…), one per line. Select **Add a question** for more.",
-              "Set the **Thresholds** a run must reach.",
+              "For each question, type the **Question**. For retrieval, find each paper that answers it under **Papers that answer it**: type words from its title or its DOI, PMID or PMCID, and select **Add**. Select **Add a question** for more.",
+              "Set the **Thresholds** a run must reach: pick a metric from the list and give its value.",
               "Select **Register**.",
             ],
-            note: "To load a file instead, select **Add benchmark** and upload or paste it.",
+            note: "A paper the collection does not hold can still be added by its identifier; a run counts it as a miss. To load a file instead, select **Load a file** and upload or paste it.",
           },
           {
             title: "How to change a benchmark",
-            needs: STEWARD,
+            needs: "Reviewers, data stewards and admins.",
             steps: [
               "Select **Edit as new version** on the benchmark. The next version number is filled in.",
               "Make your changes and select **Register**.",
@@ -1137,19 +1137,21 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         ],
       },
       {
-        id: "gate",
-        title: "Requiring a benchmark for publishing",
+        id: "feedback",
+        title: "Feedback from Ask",
         about: [
-          "Marking a benchmark as required means no release can be published without a passing run of it. It is how a quality bar becomes a rule rather than a habit.",
+          "When a member rates an Ask answer, that question and answer are shared here, without their name; every read of the list is recorded in the audit log. An answer rated not useful is the best start of a benchmark question: someone needed it answered and the answer fell short. A run's result never blocks publishing; it informs whoever approves a release.",
         ],
         howTos: [
           {
-            title: "How to require a benchmark before publishing",
-            needs: STEWARD,
+            title: "How to turn feedback into a benchmark question",
+            needs: "Data stewards and admins.",
             steps: [
-              "Under **Benchmarks**, select **Require for publishing** on the benchmark version.",
-              "To lift the requirement, select **Stop requiring**.",
+              "Under **Feedback from Ask**, read the question, the comment and the papers the answer cited; **Read the answer** shows it.",
+              "Under **Add to**, choose a new benchmark or an existing one (as its next version), then select **Make it a question**.",
+              "In the form, check the proposed papers: remove wrong ones and find the right ones. Then select **Register**.",
             ],
+            note: "Untick **Not useful only** to see answers rated useful too.",
           },
         ],
       },

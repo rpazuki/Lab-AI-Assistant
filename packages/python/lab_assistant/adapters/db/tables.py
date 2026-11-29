@@ -1241,8 +1241,9 @@ evaluation_reviews = Table(
     Index("ix_evaluation_reviews_assignee", "workspace_id", "assigned_to", "status"),
 )
 
-#: Benchmarks a release must pass before it is published (0007). One version per
-#: benchmark: requiring a new version replaces the old requirement.
+#: Retired: benchmarks a release once had to pass before it was published (0007).
+#: Evaluation no longer gates publishing at any stage, and no code reads this
+#: table. It stays defined because migration 0007 creates it from here.
 release_gate_benchmarks = Table(
     "release_gate_benchmarks",
     METADATA,

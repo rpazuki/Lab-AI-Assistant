@@ -15,7 +15,7 @@ Source of truth: `packages/python/lab_assistant/adapters/db/tables.py`
 | Renditions and evidence spans | derived, licence-dependent | objects + PostgreSQL | with the asset | immutable |
 | Claims and revisions | internal research data | PostgreSQL | indefinite | the lab's own scientific record |
 | Chat sessions, questions, answers | personal, internal | PostgreSQL | configurable per workspace | questions can reveal unpublished research direction |
-| Feedback ratings | internal | PostgreSQL | indefinite | feeds evaluation |
+| Feedback ratings | internal | PostgreSQL | indefinite | feeds evaluation; shares the rated question and answer (not the rater) with `run_evaluation` holders, each read audited |
 | Audit events | internal, integrity-critical | PostgreSQL | indefinite, append-only | content redacted on write |
 | Structured logs | operational | files, rotated | 20 MB × 5 per service | redacted at emit |
 | Export packages | licence-dependent | object store | until deleted by a steward | rights enforced at build |

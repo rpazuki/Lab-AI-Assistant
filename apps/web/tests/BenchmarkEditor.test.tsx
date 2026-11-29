@@ -2,6 +2,31 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    findEvaluationPapers: vi.fn(async ({ q, refs }: { q?: string; refs?: string[] }) => {
+      if (refs) {
+        return {
+          items: refs.map((ref) =>
+            ref === "doi:10.1/a"
+              ? { ref, work_id: "w-a", found: true, title: "Titres in engineered yeast", year: 2024, journal: "Metab Eng", authors: ["Pazuki R"], more_authors: 0, doi: "10.1/a" }
+              : { ref, work_id: null, found: false },
+          ),
+        };
+      }
+      return {
+        items: q?.includes("glycerol")
+          ? [{ ref: "pmid:123", work_id: "w-b", found: true, title: "Lipids from glycerol", year: 2023, journal: "Biotech Biofuels", authors: ["Chen L", "Garcia M"], more_authors: 2, pmid: "123" }]
+          : [],
+      };
+    }),
+  };
+});
+
+const api = await import("@/lib/api");
+
 import {
   BenchmarkEditor,
   EMPTY_BENCHMARK,
@@ -40,7 +65,14 @@ describe("BenchmarkEditor", () => {
     expect(screen.getByRole("textbox", { name: "Version" })).toHaveValue("1.0.1");
     expect(screen.getByRole("textbox", { name: "Benchmark id" })).toBeDisabled();
 
-    await userEvent.type(screen.getByLabelText(/Relevant papers/), "\npmid:123");
+    // The paper already named shows as the paper, not as its identifier.
+    expect(await screen.findByText("Titres in engineered yeast")).toBeInTheDocument();
+    await userEvent.type(screen.getByRole("searchbox", { name: "Find a paper for titre" }), "glycerol lipids");
+    await userEvent.click(await screen.findByRole("button", { name: "Add Lipids from glycerol" }));
+    // Now in the case as well as in the results, where it reads as added.
+    expect(screen.getAllByText("Chen L, Garcia M et al. · Biotech Biofuels · 2023")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Add Lipids from glycerol" })).toHaveTextContent("Added");
+    expect(api.findEvaluationPapers).toHaveBeenCalledWith({ q: "glycerol lipids", limit: 10 });
     await userEvent.click(screen.getByRole("button", { name: "Add a question" }));
     const questions = screen.getAllByRole("textbox", { name: "Question" });
     await userEvent.type(questions[1]!, "What yield on glycerol?");
@@ -93,5 +125,18 @@ describe("BenchmarkEditor", () => {
       <BenchmarkEditor initial={{ ...REGISTERED, blinded: true }} editing onSave={vi.fn()} onCancel={() => undefined} />,
     );
     expect(screen.getByRole("status")).toHaveTextContent("blinded");
+  });
+
+  it("keeps a paper the collection lacks, saying a run counts it as a miss", async () => {
+    render(
+      <BenchmarkEditor
+        initial={{ ...REGISTERED, cases: [{ case_id: "gone", question: "Q?", relevant: ["doi:10.9/missing"] }] }}
+        editing
+        onSave={vi.fn()}
+        onCancel={() => undefined}
+      />,
+    );
+    expect(await screen.findByText(/not in this collection: a run counts it as a miss/)).toBeInTheDocument();
+    expect(screen.getByText("doi:10.9/missing")).toBeInTheDocument();
   });
 });

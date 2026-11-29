@@ -243,7 +243,7 @@ How answer quality and retrieval quality are measured, and which numbers must ho
 before a release may be published:
 
 - [Methodology](evaluation/methodology.md)
-- [Release gates](evaluation/release-gates.md)
+- [Release gates](evaluation/release-gates.md) (evaluation never blocks publishing)
 
 ### Extraction templates
 

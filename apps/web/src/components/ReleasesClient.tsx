@@ -7,13 +7,11 @@ import { LiveStatus } from "@/components/ui/LiveStatus";
 import { Pager } from "@/components/ui/Pager";
 import { Alert, Button, Empty, Panel, StateChip, row, rowList } from "@/components/ui/primitives";
 import {
-  ApiError,
   approveRelease,
   buildExport,
   deleteRelease,
   exportDownloadUrl,
   draftRelease,
-  listReleaseGates,
   listReleases,
   publishRelease,
   reindexRelease,
@@ -23,7 +21,7 @@ import {
 } from "@/lib/api";
 import { useLiveRefresh } from "@/lib/useLiveRefresh";
 import { usePager } from "@/lib/usePager";
-import type { GateStatus, Page, Release, ReleaseChangePaper, ReleaseChanges } from "@/types";
+import type { Page, Release, ReleaseChangePaper, ReleaseChanges } from "@/types";
 
 /** A release the worker is still validating, indexing or publishing. */
 function inProgress(release: Release): boolean {
@@ -49,8 +47,6 @@ export function ReleasesClient() {
     { alias: string; release_id: string | null; previous_release_id: string | null }[]
   >([]);
   const [status, setStatus] = useState<string | null>(null);
-  const [gateStatus, setGateStatus] = useState<Record<string, GateStatus[]>>({});
-  const [refused, setRefused] = useState<{ releaseId: string; blockers: string[] } | null>(null);
   const [exported, setExported] = useState<{
     releaseId: string;
     valid: boolean;
@@ -64,16 +60,6 @@ export function ReleasesClient() {
       const body = await listReleases({ after: pager.cursor, limit: pager.pageSize });
       setPage(body);
       setAliases(body.aliases);
-      // Required benchmarks, for the releases that could be published next.
-      const candidates = body.items.filter((release) => release.status === "approved");
-      const statuses = await Promise.all(
-        candidates.map((release) =>
-          listReleaseGates(release.id)
-            .then((answer) => [release.id, answer.status ?? []] as const)
-            .catch(() => [release.id, [] as GateStatus[]] as const),
-        ),
-      );
-      setGateStatus(Object.fromEntries(statuses));
       setError(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "releases could not be loaded");
@@ -87,31 +73,18 @@ export function ReleasesClient() {
     void reload();
   }, [refresh, reload]);
 
-  /**
-   * Publish, and when the refusal is a required benchmark rather than the release
-   * itself, say which ones and offer an admin's override with a reason.
-   */
-  async function publish(release: Release, overrideReason?: string) {
-    setRefused(null);
+  /** Publish. Evaluation results never block it: they inform, the approver decides. */
+  async function publish(release: Release) {
     setStatus("publishing…");
     try {
-      await publishRelease(release.id, "current", overrideReason);
+      await publishRelease(release.id, "current");
       setStatus(`${release.name}@${release.semantic_version} is now current.`);
       setError(null);
       live.kick();
       await live.refresh();
     } catch (caught) {
       setStatus(null);
-      const blockers =
-        caught instanceof ApiError && Array.isArray(caught.context.blockers)
-          ? (caught.context.blockers as unknown[]).map(String)
-          : [];
-      if (blockers.length > 0 && blockers.every((item) => item.startsWith("evaluation:"))) {
-        setRefused({ releaseId: release.id, blockers });
-        setError(null);
-      } else {
-        setError(caught instanceof Error ? caught.message : "publish failed");
-      }
+      setError(caught instanceof Error ? caught.message : "publish failed");
     }
   }
 
@@ -368,36 +341,6 @@ export function ReleasesClient() {
                     releaseId={release.id}
                     parent={releases.find((other) => other.id === release.parent_release_id)}
                   />
-                ) : null}
-                {(gateStatus[release.id] ?? []).length > 0 ? (
-                  <ul aria-label="Required benchmarks" className="mt-2 flex flex-wrap gap-1">
-                    {(gateStatus[release.id] ?? []).map((gate) => (
-                      <li key={gate.key}>
-                        <StateChip state={`${gate.key}=${gate.passed ? "pass" : gate.run_status ?? "not run"}`} />
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-                {refused?.releaseId === release.id ? (
-                  <div className="mt-3 space-y-2">
-                    <Alert tone="warning" role="alert">
-                      Not published: a required benchmark has not passed on this release (
-                      {refused.blockers.map((item) => item.replace(/^evaluation:| has not passed$/g, "")).join(", ")}
-                      ). Run it on the Evaluation page, or an admin may publish anyway.
-                    </Alert>
-                    <Button
-                      variant="danger"
-                      size="sm"
-                      onClick={() => {
-                        const reason = window.prompt(
-                          "Why publish without a passing run? The reason is recorded in the audit log.",
-                        );
-                        if (reason && reason.trim()) void publish(release, reason.trim());
-                      }}
-                    >
-                      Publish anyway (admin)
-                    </Button>
-                  </div>
                 ) : null}
                 {exported?.releaseId === release.id ? (
                   <ExportFiles exported={exported} />

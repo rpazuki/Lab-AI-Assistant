@@ -2,15 +2,34 @@
 
 import { useState } from "react";
 
+import { PaperPicker } from "@/components/PaperPicker";
 import { Alert, Button, Field, Input, Panel } from "@/components/ui/primitives";
 
-/** One question of a benchmark as the editor holds it: relevant papers one per line. */
+/** One question of a benchmark as the editor holds it. */
 interface CaseDraft {
   case_id: string;
   question: string;
-  relevant: string;
+  /** The papers that answer it, as the benchmark names them: "doi:10.…". */
+  relevant: string[];
   notes: string;
 }
+
+/** What each kind measures, said where the kind is chosen. */
+const KIND_HELP: Record<string, string> = {
+  retrieval:
+    "Does search find the right papers? Each question lists the papers that answer it; a run checks they are among the top results.",
+  generation:
+    "Are answers grounded? Each question is asked of the release; a run checks every citation was supplied and every figure appears in the cited evidence.",
+  policy:
+    "Does access control hold? Probes name accounts that must not see restricted material; they are written in the benchmark file.",
+};
+
+/** The metrics a threshold can name, by kind: a run passes when each is at least its value. */
+const METRICS: Record<string, string[]> = {
+  retrieval: ["recall@5", "mrr", "ndcg@5", "citation_ready_rate"],
+  generation: ["citation_validity", "faithfulness_proxy"],
+  policy: [],
+};
 
 export interface BenchmarkDefinition {
   benchmark_id: string;
@@ -51,8 +70,6 @@ export const EMPTY_BENCHMARK: BenchmarkDefinition = {
   thresholds: { "recall@5": 0.6 },
 };
 
-const textareaClass =
-  "w-full rounded-control border border-border-strong bg-surface px-3 py-2 text-sm text-ink shadow-control focus:border-primary";
 const selectClass =
   "w-full rounded-control border border-border-strong bg-surface px-3 py-2 text-sm text-ink shadow-control";
 
@@ -60,7 +77,7 @@ function toDrafts(definition: BenchmarkDefinition): CaseDraft[] {
   return (definition.cases ?? []).map((item) => ({
     case_id: item.case_id,
     question: item.question ?? "",
-    relevant: (item.relevant ?? []).join("\n"),
+    relevant: [...(item.relevant ?? [])],
     notes: item.notes ?? "",
   }));
 }
@@ -127,10 +144,7 @@ export function BenchmarkEditor({
       cases: cases.map((item) => ({
         case_id: item.case_id.trim(),
         question: item.question.trim() || null,
-        relevant: item.relevant
-          .split("\n")
-          .map((line) => line.trim())
-          .filter(Boolean),
+        relevant: item.relevant,
         ...(item.notes.trim() ? { notes: item.notes.trim() } : {}),
       })),
       thresholds: parsed,
@@ -177,9 +191,9 @@ export function BenchmarkEditor({
           </Field>
           <Field label="Kind">
             <select className={selectClass} value={kind} disabled={editing} onChange={(event) => setKind(event.target.value)}>
-              <option value="retrieval">retrieval</option>
-              <option value="generation">generation</option>
-              <option value="policy">policy</option>
+              <option value="retrieval">retrieval (papers found)</option>
+              <option value="generation">generation (answers grounded)</option>
+              <option value="policy">policy (access holds)</option>
             </select>
           </Field>
           <Field label="Sensitivity">
@@ -189,20 +203,29 @@ export function BenchmarkEditor({
             </select>
           </Field>
         </div>
+        <p className="-mt-2 text-xs text-muted">{KIND_HELP[kind]}</p>
         <Field label="Description">
-          <Input value={description} onChange={(event) => setDescription(event.target.value)} />
+          <Input
+            placeholder="What this set measures, e.g. lipid production questions from the lab"
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+          />
         </Field>
 
         <fieldset className="space-y-3">
           <legend className="text-sm font-medium text-ink">Questions ({cases.length})</legend>
           {cases.map((item, index) => (
-            <div key={index} className="space-y-2 rounded-control border border-border bg-surface-subtle p-3">
-              <div className="grid gap-2 sm:grid-cols-[10rem_1fr_auto] sm:items-end">
+            <div key={index} className="space-y-3 rounded-control border border-border bg-surface-subtle p-3">
+              <div className="grid gap-2 sm:grid-cols-[1fr_8rem_auto] sm:items-end">
+                <Field label="Question">
+                  <Input
+                    placeholder="As a lab member would ask it"
+                    value={item.question}
+                    onChange={(event) => updateCase(index, { question: event.target.value })}
+                  />
+                </Field>
                 <Field label="Case id">
                   <Input value={item.case_id} onChange={(event) => updateCase(index, { case_id: event.target.value })} />
-                </Field>
-                <Field label="Question">
-                  <Input value={item.question} onChange={(event) => updateCase(index, { question: event.target.value })} />
                 </Field>
                 <Button
                   variant="ghost"
@@ -214,14 +237,14 @@ export function BenchmarkEditor({
                 </Button>
               </div>
               {kind === "retrieval" ? (
-                <Field label="Relevant papers (doi:…, pmid:…, pmcid:… or a work id, one per line)">
-                  <textarea
-                    rows={2}
-                    className={`${textareaClass} font-mono text-xs`}
+                <div className="space-y-1.5">
+                  <p className="text-sm font-medium text-ink">Papers that answer it</p>
+                  <PaperPicker
+                    label={`Relevant papers for ${item.case_id || `question ${index + 1}`}`}
                     value={item.relevant}
-                    onChange={(event) => updateCase(index, { relevant: event.target.value })}
+                    onChange={(relevant) => updateCase(index, { relevant })}
                   />
-                </Field>
+                </div>
               ) : null}
               <Field label="Notes (optional)">
                 <Input value={item.notes} onChange={(event) => updateCase(index, { notes: event.target.value })} />
@@ -234,7 +257,7 @@ export function BenchmarkEditor({
             onClick={() =>
               setCases((current) => [
                 ...current,
-                { case_id: `q${current.length + 1}`, question: "", relevant: "", notes: "" },
+                { case_id: `q${current.length + 1}`, question: "", relevant: [], notes: "" },
               ])
             }
           >
@@ -244,11 +267,21 @@ export function BenchmarkEditor({
 
         <fieldset className="space-y-2">
           <legend className="text-sm font-medium text-ink">Thresholds</legend>
+          <p className="text-xs text-muted">
+            A run passes when each metric is at least its value. Passing informs whoever
+            approves a release; it never blocks publishing.
+          </p>
+          <datalist id={`metrics-${kind}`}>
+            {(METRICS[kind] ?? []).map((metric) => (
+              <option key={metric} value={metric} />
+            ))}
+          </datalist>
           {thresholds.map(([name, value], index) => (
-            <div key={index} className="flex flex-wrap items-center gap-2">
+            <div key={index} className="grid w-fit max-w-full grid-cols-[minmax(0,14rem)_auto_6rem_auto] items-center gap-2">
               <Input
                 aria-label={`Threshold ${index + 1} metric`}
-                className="w-48"
+                list={`metrics-${kind}`}
+                placeholder="metric"
                 value={name}
                 onChange={(event) =>
                   setThresholds((current) => current.map((pair, i) => (i === index ? [event.target.value, pair[1]] : pair)))
@@ -257,7 +290,6 @@ export function BenchmarkEditor({
               <span className="text-sm text-muted">≥</span>
               <Input
                 aria-label={`Threshold ${index + 1} value`}
-                className="w-24"
                 value={value}
                 onChange={(event) =>
                   setThresholds((current) => current.map((pair, i) => (i === index ? [pair[0], event.target.value] : pair)))

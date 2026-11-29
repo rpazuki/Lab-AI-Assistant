@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DeleteButton } from "@/components/ui/DeleteButton";
 import { LiveStatus } from "@/components/ui/LiveStatus";
@@ -12,6 +12,7 @@ import {
   EMPTY_BENCHMARK,
   type BenchmarkDefinition,
 } from "@/components/BenchmarkEditor";
+import { type CaseFromFeedback, EvaluationFeedbackPanel } from "@/components/EvaluationFeedback";
 import { AnswerReviewSection, RunComparisonPanel } from "@/components/EvaluationWorkbench";
 import {
   ApiError,
@@ -20,19 +21,18 @@ import {
   deleteEvaluationRun,
   getBenchmark,
   getEvaluationRun,
+  getMe,
   listBenchmarks,
   listEvaluationRuns,
-  listReleaseGates,
   listAllReleases,
   listReleases,
   registerBenchmark,
   requestEvaluationRun,
-  setReleaseGate,
 } from "@/lib/api";
 import { useLiveRefresh } from "@/lib/useLiveRefresh";
 import { usePager } from "@/lib/usePager";
 import { useTable } from "@/lib/useTable";
-import type { Benchmark, EvaluationRun, Page, Release, ReleaseGate } from "@/types";
+import type { Benchmark, EvaluationRun, Page, Release } from "@/types";
 
 /** A starting point for a benchmark file: a retrieval set naming papers by DOI. */
 export const EXAMPLE_BENCHMARK = {
@@ -58,13 +58,27 @@ const select =
   "w-full rounded-control border border-border-strong bg-surface px-3 py-2 text-sm text-ink shadow-control focus:border-primary";
 
 /**
- * Evaluation: register benchmark files, run one against a release, read the result.
+ * Evaluation: write benchmarks, run one against a release, read the result, and
+ * read what members said about Ask answers.
  *
+ * Writing a benchmark and running one are separate grants: a reviewer may write
+ * the questions and the papers that answer them without running anything, so the
+ * run controls, the runs and the feedback show only to those who run evaluations.
  * Which releases can be measured, which benchmarks are valid, and whether a run
  * passed are the API's decisions; this page shows them and polls while a run is
- * on the worker queue. A refusal arrives as the API's own explanation.
+ * on the worker queue. A refusal arrives as the API's own explanation. A run's
+ * result informs whoever approves a release; it never blocks publishing.
  */
 export function EvaluationClient() {
+  const [capabilities, setCapabilities] = useState<Set<string> | null>(null);
+  const canRun = capabilities?.has("run_evaluation") ?? false;
+  const canWrite = capabilities?.has("write_benchmarks") ?? false;
+  const [incoming, setIncoming] = useState<CaseFromFeedback | null>(null);
+  useEffect(() => {
+    getMe()
+      .then((me) => setCapabilities(new Set(me.capabilities)))
+      .catch(() => setCapabilities(new Set()));
+  }, []);
   const [benchmarks, setBenchmarks] = useState<Benchmark[]>([]);
   const [releases, setReleases] = useState<Release[]>([]);
   const [runPage, setRunPage] = useState<Page<EvaluationRun>>({ items: [], next_cursor: null, total: 0 });
@@ -76,7 +90,6 @@ export function EvaluationClient() {
   const [benchmarkKey, setBenchmarkKey] = useState("");
   const [releaseId, setReleaseId] = useState("");
   const [busy, setBusy] = useState(false);
-  const [gates, setGates] = useState<ReleaseGate[]>([]);
   const [compare, setCompare] = useState<string[]>([]);
   const [comparing, setComparing] = useState<[string, string] | null>(null);
 
@@ -91,15 +104,18 @@ export function EvaluationClient() {
   const refresh = useCallback(async () => {
     try {
       // Every release, for the menu and the labels; the runs a page at a time.
-      const [benchmarkItems, releaseBody, everyRelease, runItems, gateBody] = await Promise.all([
+      if (capabilities === null) return;
+      const empty: Page<EvaluationRun> = { items: [], next_cursor: null, total: 0 };
+      // A benchmark writer who does not run evaluations reads benchmarks only.
+      const [benchmarkItems, releaseBody, everyRelease, runItems] = await Promise.all([
         listBenchmarks(),
-        listReleases({ limit: 1 }),
-        listAllReleases(),
-        listEvaluationRuns({ after: runPager.cursor, limit: runPager.pageSize }),
-        listReleaseGates().catch(() => ({ items: [] as ReleaseGate[] })),
+        canRun ? listReleases({ limit: 1 }) : Promise.resolve({ aliases: [] as { alias: string; release_id: string | null }[] }),
+        canRun ? listAllReleases() : Promise.resolve([] as Release[]),
+        canRun
+          ? listEvaluationRuns({ after: runPager.cursor, limit: runPager.pageSize })
+          : Promise.resolve(empty),
       ]);
       setBenchmarks(benchmarkItems);
-      setGates(gateBody.items);
       setReleases(everyRelease);
       setRunPage(runItems);
       // Default to what is being served: the release most people will ask about.
@@ -109,7 +125,7 @@ export function EvaluationClient() {
     } catch (caught) {
       fail(caught, "evaluation could not be loaded");
     }
-  }, [fail, runPager.cursor, runPager.pageSize]);
+  }, [fail, runPager.cursor, runPager.pageSize, capabilities, canRun]);
 
   const live = useLiveRefresh(refresh, {
     active: runs.some((run) => run.status === "queued" || run.status === "running"),
@@ -201,6 +217,8 @@ export function EvaluationClient() {
         </Alert>
       ) : null}
 
+      {canRun ? (
+        <>
       <Panel title="Run an evaluation">
         {benchmarks.length === 0 ? (
           <Empty>Register a benchmark below first.</Empty>
@@ -311,9 +329,14 @@ export function EvaluationClient() {
         />
       ) : null}
 
+        </>
+      ) : null}
+
       <BenchmarksPanel
+        canWrite={canWrite}
+        incoming={incoming}
+        onIncomingTaken={() => setIncoming(null)}
         benchmarks={benchmarks}
-        gates={gates}
         // From the server: the runs list is paged, so the page cannot tell.
         usedKeys={new Set(benchmarks.filter((b) => (b.runs ?? 0) > 0).map((b) => b.key))}
         onDelete={(benchmark) =>
@@ -323,15 +346,6 @@ export function EvaluationClient() {
             "the benchmark could not be deleted",
           )
         }
-        onGate={(benchmark, require) =>
-          act(
-            () => setReleaseGate(benchmark.benchmark_id, require ? benchmark.version : null),
-            require
-              ? `Publishing a release now needs a passing run of ${benchmark.key}.`
-              : `${benchmark.benchmark_id} is no longer required for publishing.`,
-            "the requirement was not changed",
-          )
-        }
         onRegistered={async (message) => {
           setError(null);
           setNotice(message);
@@ -339,6 +353,17 @@ export function EvaluationClient() {
         }}
         onError={(caught) => fail(caught, "the benchmark could not be registered")}
       />
+
+      {canRun ? (
+        <EvaluationFeedbackPanel
+          benchmarks={benchmarks}
+          canWrite={canWrite}
+          onMakeCase={(draft) => {
+            setNotice(null);
+            setIncoming(draft);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -509,20 +534,24 @@ function RunDetail({ run }: { run: EvaluationRun }) {
 }
 
 function BenchmarksPanel({
+  canWrite,
+  incoming,
+  onIncomingTaken,
   benchmarks,
-  gates,
   usedKeys,
   onDelete,
-  onGate,
   onRegistered,
   onError,
 }: {
+  /** May write and register benchmarks; without it the list is read-only. */
+  canWrite: boolean;
+  /** A question taken from Ask feedback, to open in the form. */
+  incoming: CaseFromFeedback | null;
+  onIncomingTaken: () => void;
   benchmarks: Benchmark[];
-  gates: ReleaseGate[];
   /** Benchmark versions some listed run measured against: those are kept. */
   usedKeys: Set<string>;
   onDelete: (benchmark: Benchmark) => void;
-  onGate: (benchmark: Benchmark, require: boolean) => void;
   onRegistered: (message: string) => Promise<void>;
   onError: (caught: unknown) => void;
 }) {
@@ -532,6 +561,47 @@ function BenchmarksPanel({
   const [editor, setEditor] = useState<{ initial: BenchmarkDefinition; editing: boolean } | null>(
     null,
   );
+
+  const editorRef = useRef<HTMLDivElement>(null);
+
+  // A question from feedback opens the form: a new benchmark, or the next version
+  // of the one chosen, with the question added at the end.
+  useEffect(() => {
+    if (!incoming) return;
+    onIncomingTaken();
+    const fresh = {
+      question: incoming.question,
+      relevant: incoming.relevant,
+      notes: incoming.notes,
+    };
+    void (async () => {
+      try {
+        if (incoming.target === "new") {
+          setEditor({
+            initial: { ...EMPTY_BENCHMARK, cases: [{ case_id: "q1", ...fresh }] },
+            editing: false,
+          });
+        } else {
+          const chosen = benchmarks.find((benchmark) => benchmark.key === incoming.target);
+          if (!chosen) return;
+          const full = await getBenchmark(chosen.benchmark_id, chosen.version);
+          const definition = full.definition as BenchmarkDefinition;
+          const cases = definition.cases ?? [];
+          const taken = new Set(cases.map((item) => item.case_id));
+          let n = cases.length + 1;
+          while (taken.has(`feedback-${n}`)) n += 1;
+          setEditor({
+            initial: { ...definition, cases: [...cases, { case_id: `feedback-${n}`, ...fresh }] },
+            editing: true,
+          });
+        }
+        setAdding(false);
+        window.setTimeout(() => editorRef.current?.scrollIntoView?.({ behavior: "smooth" }), 0);
+      } catch (caught) {
+        onError(caught);
+      }
+    })();
+  }, [incoming, onIncomingTaken, benchmarks, onError]);
 
   async function openEditor(benchmark: Benchmark) {
     try {
@@ -591,25 +661,27 @@ function BenchmarksPanel({
       title="Benchmarks"
       flush
       aside={
-        <div className="flex gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setAdding(false);
-              setEditor({ initial: EMPTY_BENCHMARK, editing: false });
-            }}
-          >
-            Write one
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setAdding((value) => !value)}>
-            {adding ? "Cancel" : "Add benchmark"}
-          </Button>
-        </div>
+        canWrite ? (
+          <div className="flex gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setAdding(false);
+                setEditor({ initial: EMPTY_BENCHMARK, editing: false });
+              }}
+            >
+              Write one
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setAdding((value) => !value)}>
+              {adding ? "Cancel" : "Load a file"}
+            </Button>
+          </div>
+        ) : null
       }
     >
       {editor ? (
-        <div className="border-b border-border p-5">
+        <div ref={editorRef} className="border-b border-border p-5">
           <BenchmarkEditor
             initial={editor.initial}
             editing={editor.editing}
@@ -676,25 +748,15 @@ function BenchmarksPanel({
                   {" · "}
                   {benchmark.checksum.slice(0, 12)}
                 </span>
-                <Button variant="ghost" size="sm" onClick={() => openEditor(benchmark)}>
-                  Edit as new version
-                </Button>
-                {gates.some((gate) => gate.key === benchmark.key) ? (
-                  <>
-                    <StateChip state="required_for_publishing" kind="flag" />
-                    <Button variant="ghost" size="sm" onClick={() => onGate(benchmark, false)}>
-                      Stop requiring
-                    </Button>
-                  </>
-                ) : (
-                  <Button variant="ghost" size="sm" onClick={() => onGate(benchmark, true)}>
-                    Require for publishing
+                {canWrite ? (
+                  <Button variant="ghost" size="sm" onClick={() => openEditor(benchmark)}>
+                    Edit as new version
                   </Button>
-                )}
-                {!usedKeys.has(benchmark.key) && !gates.some((gate) => gate.key === benchmark.key) ? (
+                ) : null}
+                {canWrite && !usedKeys.has(benchmark.key) ? (
                   <DeleteButton
                     what={`benchmark ${benchmark.key}`}
-                    consequence="No run has measured against this version and publishing does not require it."
+                    consequence="No run has measured against this version."
                     onDelete={() => onDelete(benchmark)}
                   />
                 ) : null}

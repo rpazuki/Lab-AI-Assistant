@@ -284,24 +284,6 @@
         "title": "Body_link_versions_api_v1_decisions_link_versions_post",
         "type": "object"
       },
-      "Body_publish_release_api_v1_corpus_releases__release_id__publish_post": {
-        "properties": {
-          "override_reason": {
-            "anyOf": [
-              {
-                "maxLength": 500,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Override Reason"
-          }
-        },
-        "title": "Body_publish_release_api_v1_corpus_releases__release_id__publish_post",
-        "type": "object"
-      },
       "Body_record_retraction_api_v1_refresh_retractions_post": {
         "properties": {
           "reason_code": {
@@ -936,33 +918,6 @@
           }
         },
         "title": "QueryTermsRequest",
-        "type": "object"
-      },
-      "ReleaseGateRequest": {
-        "properties": {
-          "benchmark_id": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Benchmark Id",
-            "type": "string"
-          },
-          "version": {
-            "anyOf": [
-              {
-                "maxLength": 100,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Version"
-          }
-        },
-        "required": [
-          "benchmark_id"
-        ],
-        "title": "ReleaseGateRequest",
         "type": "object"
       },
       "ReleaseRequest": {
@@ -5806,7 +5761,7 @@
     },
     "/api/v1/corpus-releases/{release_id}/publish": {
       "post": {
-        "description": "Publish. `override_reason` lets an admin publish past a required benchmark.",
+        "description": "Publish. Evaluation results never block it.",
         "operationId": "publish_release_api_v1_corpus_releases__release_id__publish_post",
         "parameters": [
           {
@@ -5862,15 +5817,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Body_publish_release_api_v1_corpus_releases__release_id__publish_post"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "content": {
@@ -7436,26 +7382,51 @@
         "summary": "Compare Evaluation Runs"
       }
     },
-    "/api/v1/evaluation/release-gates": {
+    "/api/v1/evaluation/feedback": {
       "get": {
-        "description": "The required benchmarks; with `release_id`, whether that release passes each.",
-        "operationId": "list_release_gates_api_v1_evaluation_release_gates_get",
+        "description": "Ask answers members rated, newest first, with the question each answered.\n\nRating an answer shares it with evaluators; each read is audited.",
+        "operationId": "evaluation_feedback_api_v1_evaluation_feedback_get",
         "parameters": [
+          {
+            "description": "only answers rated not useful",
+            "in": "query",
+            "name": "not_useful",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "only answers rated not useful",
+              "title": "Not Useful",
+              "type": "boolean"
+            }
+          },
           {
             "in": "query",
-            "name": "release_id",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "next_cursor from the previous page",
+            "in": "query",
+            "name": "after",
             "required": false,
             "schema": {
               "anyOf": [
                 {
-                  "format": "uuid",
                   "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "title": "Release Id"
+              "description": "next_cursor from the previous page",
+              "title": "After"
             }
           },
           {
@@ -7497,7 +7468,7 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response List Release Gates Api V1 Evaluation Release Gates Get",
+                  "title": "Response Evaluation Feedback Api V1 Evaluation Feedback Get",
                   "type": "object"
                 }
               }
@@ -7515,12 +7486,61 @@
             "description": "Validation Error"
           }
         },
-        "summary": "List Release Gates"
-      },
-      "put": {
-        "operationId": "set_release_gate_api_v1_evaluation_release_gates_put",
+        "summary": "Evaluation Feedback"
+      }
+    },
+    "/api/v1/evaluation/papers": {
+      "get": {
+        "description": "Papers to name in a benchmark case, found by title or identifier.",
+        "operationId": "find_evaluation_papers_api_v1_evaluation_papers_get",
         "parameters": [
           {
+            "description": "title words, or a DOI, PMID or PMCID",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "title words, or a DOI, PMID or PMCID",
+              "maxLength": 300,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "description": "relevant entries a case already has, to describe; repeatable",
+            "in": "query",
+            "name": "ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "relevant entries a case already has, to describe; repeatable",
+              "title": "Ref"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
             "in": "header",
             "name": "X-Workspace",
             "required": false,
@@ -7553,23 +7573,13 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReleaseGateRequest"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "title": "Response Set Release Gate Api V1 Evaluation Release Gates Put",
+                  "title": "Response Find Evaluation Papers Api V1 Evaluation Papers Get",
                   "type": "object"
                 }
               }
@@ -7587,7 +7597,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Set Release Gate"
+        "summary": "Find Evaluation Papers"
       }
     },
     "/api/v1/evaluation/reviewers": {

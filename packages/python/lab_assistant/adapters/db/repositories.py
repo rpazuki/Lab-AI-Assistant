@@ -2613,8 +2613,20 @@ class _Chat(_Base):
     async def add_feedback(self, feedback_row: Feedback) -> None:
         await self._upsert(FEEDBACK, feedback_row)
 
-    async def list_feedback(self, workspace_id: UUID, *, limit: int = 100) -> list[Feedback]:
-        return await self._many(FEEDBACK, self._scope(FEEDBACK, workspace_id), limit=limit)
+    async def list_feedback(
+        self,
+        workspace_id: UUID,
+        *,
+        limit: int = 100,
+        before: tuple[datetime, UUID] | None = None,
+        max_rating: int | None = None,
+    ) -> list[Feedback]:
+        conditions = [self._scope(FEEDBACK, workspace_id)]
+        if max_rating is not None:
+            conditions.append(t.feedback.c.rating <= max_rating)
+        return await self._newest_page(
+            FEEDBACK, t.feedback.c.created_at, *conditions, limit=limit, before=before
+        )
 
     async def usage_by_user(
         self, workspace_id: UUID, *, user_ids: Sequence[UUID] | None = None
@@ -2870,34 +2882,6 @@ class _Evaluations(_Base):
             .order_by(t.evaluation_reviews.c.created_at, t.evaluation_reviews.c.case_id)
         )
         return [dict(row) for row in result.mappings().all()]
-
-    async def list_release_gates(self, workspace_id: UUID) -> list[dict[str, Any]]:
-        result = await self._c.execute(
-            select(t.release_gate_benchmarks)
-            .where(t.release_gate_benchmarks.c.workspace_id == workspace_id)
-            .order_by(t.release_gate_benchmarks.c.benchmark_id)
-        )
-        return [dict(row) for row in result.mappings().all()]
-
-    async def set_release_gate(self, gate: dict[str, Any]) -> None:
-        await self.clear_release_gate(UUID(str(gate["workspace_id"])), gate["benchmark_id"])
-        await self._c.execute(
-            insert(t.release_gate_benchmarks).values(
-                workspace_id=uuid_or_none(gate["workspace_id"]),
-                benchmark_id=gate["benchmark_id"],
-                version=gate["version"],
-                set_by=uuid_or_none(gate.get("set_by")),
-                set_at=gate.get("set_at") or datetime.now(tz=_utc()),
-            )
-        )
-
-    async def clear_release_gate(self, workspace_id: UUID, benchmark_id: str) -> None:
-        await self._c.execute(
-            delete(t.release_gate_benchmarks).where(
-                t.release_gate_benchmarks.c.workspace_id == workspace_id,
-                t.release_gate_benchmarks.c.benchmark_id == benchmark_id,
-            )
-        )
 
     async def delete_run(self, workspace_id: UUID, run_id: UUID) -> None:
         await self._c.execute(
