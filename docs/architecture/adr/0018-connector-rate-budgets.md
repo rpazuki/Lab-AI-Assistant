@@ -1,6 +1,6 @@
 Status: accepted
 Owner: platform + operator
-Last verified: 2026-08-13
+Last verified: 2026-12-03
 Applies to: every external source request
 
 # ADR-0018: Rate budgets are stored, and enforced per request
@@ -51,6 +51,16 @@ from the stored budget keyed `<connector_id>|<host>`.
   already durable, so the retry resumes from the page after the last one fetched.
 - **The same limiter throttles login and invitation acceptance** (ADR-0016). One
   store-backed bucket mechanism, two very different callers.
+
+*Amended 2026-12-03.* **A budget may also cap requests per rolling hour.**
+`RatePolicy.max_per_hour` sets a ceiling the token bucket cannot express: a bucket
+governs the gap between requests, and at half a request a second one publisher could
+receive 1,800 an hour. The row keeps a count per minute for the last hour
+(`rate_budgets.hour_counts`, migration `0019_site_hourly_cap`), so the ceiling is
+shared by every worker and rolls rather than resetting on the hour; a request over it
+waits like any other, and for a site that means deferred. Site defaults are settings
+(`LAB_ACQUISITION_SITE_MAX_PER_HOUR`, `LAB_ACQUISITION_SITE_HOURLY_CAPS`), taken from
+the ceilings pacq measured on the lab's own corpus.
 
 ## Consequences
 

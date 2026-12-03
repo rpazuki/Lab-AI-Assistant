@@ -32,6 +32,7 @@ from lab_assistant.adapters.connectors.base import (
     identifier_assertion,
     make_response,
 )
+from lab_assistant.adapters.connectors.robots import RobotsCache, Rules, agent_token, rules_from
 from lab_assistant.contracts.connector import (
     AcquisitionRequest,
     CompiledQuery,
@@ -1307,6 +1308,8 @@ class UnpaywallResolver(_HttpConnector):
     contact: str | None = None
     #: Hosts an automated fetch may use. Anything else needs a steward decision.
     allowed_hosts: frozenset[str] = field(default_factory=frozenset)
+    #: Each site's ``robots.txt`` rules, read at most once a day by this worker.
+    robots: RobotsCache = field(default_factory=RobotsCache)
 
     @property
     def capabilities(self) -> ConnectorCapabilities:
@@ -1429,8 +1432,10 @@ class UnpaywallResolver(_HttpConnector):
 
         Each link is tried in turn, at most three. SSRF controls apply to every
         link and every redirect hop: absolute https only, no address literals or
-        local names, the allowlist when one is set, and at most three hops. A
-        response that is not a PDF (a landing page, a login wall) is not one.
+        local names, the allowlist when one is set, and at most three hops. So
+        does the site's ``robots.txt``: a link or hop it disallows is never
+        requested, and is answered ``robots_blocked``. A response that is not a
+        PDF (a landing page, a login wall) is not one.
 
         With a ``gate``, every request to a site waits for that site's turn. When
         no link returns the PDF, the failure raised is the one most worth coming
@@ -1503,6 +1508,9 @@ class UnpaywallResolver(_HttpConnector):
             for _ in range(4):
                 self._check_location(url)
                 host = (urlparse(url).hostname or "").lower()
+                # Before the request, and again for every hop: a redirect to
+                # another site is that site's to permit.
+                await self._obey_robots(url, client, gate)
                 if gate is not None:
                     await gate.enter(host)
                 try:
@@ -1584,6 +1592,100 @@ class UnpaywallResolver(_HttpConnector):
             source_url_redacted=self._redact(url),
             embedded_identifiers=tuple(request.identifiers),
         )
+
+    async def _obey_robots(
+        self, url: str, client: httpx.AsyncClient, gate: SiteGate | None
+    ) -> None:
+        """Refuse a URL its site's ``robots.txt`` disallows, before it is requested."""
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        rules = await self._robots_rules(f"{parsed.scheme}://{parsed.netloc}".lower(), client, gate)
+        if rules is None:
+            return
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        if not rules.allowed(agent_token(self.request_identity), path):
+            raise LabAssistantError(
+                f"{host}'s robots.txt does not allow {self._redact(url)}",
+                context={"host": host},
+            ).with_class(ErrorClass.ROBOTS_BLOCKED)
+
+    async def _robots_rules(
+        self, origin: str, client: httpx.AsyncClient, gate: SiteGate | None
+    ) -> Rules | None:
+        """A site's rules, read through its own pacing; ``None`` when it has none.
+
+        A rate limit, a bot check, a server error or no answer at all says nothing
+        about the policy: it raises the retryable error a PDF request would, and
+        nothing is remembered, so the next fetch asks again.
+        """
+        from urllib.parse import urljoin
+
+        known, rules = self.robots.get(origin)
+        if known:
+            return rules
+        url = f"{origin}/robots.txt"
+        for hop in range(5):
+            if hop:
+                try:
+                    self._check_location(url)
+                except LabAssistantError:
+                    # Redirected where no fetch here may go: the file cannot be
+                    # read, which RFC 9309 reads as there being none.
+                    rules = None
+                    break
+            host = (urlparse(url).hostname or "").lower()
+            if gate is not None:
+                await gate.enter(host)
+            try:
+                response = await client.get(url, headers=self._headers("text/plain"))
+            except httpx.TimeoutException as exc:
+                if gate is not None:
+                    await gate.leave(host)
+                raise LabAssistantError(
+                    f"timeout reading {host}'s robots.txt", context={"host": host}
+                ).with_class(ErrorClass.TIMEOUT) from exc
+            except httpx.HTTPError as exc:
+                if gate is not None:
+                    await gate.leave(host)
+                raise LabAssistantError(
+                    f"transport error reading {host}'s robots.txt: {exc}",
+                    context={"host": host},
+                ).with_class(ErrorClass.SOURCE_UNAVAILABLE) from exc
+            status = response.status_code
+            pushed_back = status == 429 or _bot_wall(response)
+            retry_after = response.headers.get("retry-after")
+            if gate is not None:
+                await gate.leave(
+                    host,
+                    pushed_back=pushed_back,
+                    succeeded=not pushed_back and (status < 400 or status in (404, 410)),
+                    retry_after_seconds=(
+                        int(retry_after) if retry_after and retry_after.isdigit() else None
+                    ),
+                )
+            if pushed_back:
+                raise LabAssistantError(
+                    f"{host} pushed back when its robots.txt was read ({status})",
+                    context={"host": host, "http_status": status},
+                ).with_class(ErrorClass.RATE_LIMITED)
+            if status >= 500:
+                raise LabAssistantError(
+                    f"{host} could not serve its robots.txt ({status})",
+                    context={"host": host, "http_status": status},
+                ).with_class(ErrorClass.SOURCE_UNAVAILABLE)
+            location = response.headers.get("location")
+            if status in (301, 302, 303, 307, 308) and location:
+                url = urljoin(url, location)
+                continue
+            rules = rules_from(status, response.content)
+            break
+        else:
+            # More than five redirects may be read as there being no file (§2.3.1.2).
+            rules = None
+        self.robots.put(origin, rules)
+        return rules
 
     async def changes(self, cursor: Cursor) -> AsyncIterator[RawPage]:
         raise LabAssistantError("Unpaywall has no change feed here").with_class(

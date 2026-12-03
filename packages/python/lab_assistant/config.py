@@ -313,6 +313,25 @@ class Settings(BaseSettings):
     acquisition_site_rest_seconds: int = 300
     acquisition_site_rest_cap_seconds: int = 86_400
     acquisition_site_block_strikes: int = 6
+    # Most requests to one site in any rolling hour; 0 is no ceiling. The pace
+    # above allows 1,800 an hour at a single publisher, which no researcher reading
+    # papers would ever send. Measured on the lab's own corpus by pacq, the tool
+    # that fetched it first: publishers' reading sites at 200 an hour drew no
+    # refusals, Elsevier's API at 400. A request that would pass the ceiling is
+    # deferred like a busy site's, at no cost to the paper.
+    acquisition_site_max_per_hour: int = 600
+    #: Per-site ceilings that replace the one above, as `host=n,host2=n` or a JSON
+    #: object. Setting the variable replaces this whole list.
+    acquisition_site_hourly_caps: Annotated[dict[str, int], NoDecode] = Field(
+        default_factory=lambda: {
+            "link.springer.com": 200,
+            "www.nature.com": 200,
+            "www.sciencedirect.com": 200,
+            "pubs.acs.org": 200,
+            "onlinelibrary.wiley.com": 200,
+            "api.elsevier.com": 400,
+        }
+    )
 
     # ── staged controls (scale §3.2) ────────────────────────────────────────
     # Each of these is a real control that starts at a proportionate depth. The
@@ -384,6 +403,36 @@ class Settings(BaseSettings):
                 "object_store_root": self.archive_store_root or self.object_store_root,
             }
         )
+
+    @field_validator("acquisition_site_hourly_caps", mode="before")
+    @classmethod
+    def _split_hourly_caps(cls, value: Any) -> Any:
+        """Accept `host=200,host2=400`, or the same as a JSON object."""
+        if not isinstance(value, str):
+            return value
+        text = value.strip()
+        if text.startswith("{"):
+            try:
+                decoded = json.loads(text)
+            except ValueError as exc:
+                raise ValueError(
+                    "LAB_ACQUISITION_SITE_HOURLY_CAPS looks like JSON and does not parse"
+                ) from exc
+            if not isinstance(decoded, dict):
+                raise ValueError("LAB_ACQUISITION_SITE_HOURLY_CAPS as JSON must be an object")
+            return {str(k).strip().lower(): int(v) for k, v in decoded.items()}
+        caps: dict[str, int] = {}
+        for entry in text.split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            host, separator, number = entry.partition("=")
+            if not separator or not host.strip() or not number.strip().isdigit():
+                raise ValueError(
+                    f"LAB_ACQUISITION_SITE_HOURLY_CAPS entry {entry!r} is not host=number"
+                )
+            caps[host.strip().lower()] = int(number)
+        return caps
 
     @field_validator("archive_trusted_keys", mode="before")
     @classmethod

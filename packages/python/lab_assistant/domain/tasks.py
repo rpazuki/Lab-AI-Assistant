@@ -35,6 +35,10 @@ DEFAULT_MAX_ATTEMPTS = 5
 #: it, usually because its worker was stopped mid-request by a redeploy.
 SLOT_LEASE_SECONDS = 120
 
+#: The window an hourly cap counts over, kept as one count per minute: a rolling
+#: hour, exact to the minute, in at most sixty numbers on the shared row.
+_HOUR_MINUTES = 60
+
 
 def backoff_seconds(attempt: int, *, base: int = 2, cap: int = 900) -> int:
     """Deterministic exponential backoff.
@@ -218,15 +222,23 @@ class RateBudget(BaseModel):
     slots_changed_at: datetime | None = None
     #: Push-backs in a row (a rate limit, a bot wall); each rests the site longer.
     strikes: int = 0
+    #: Requests granted in the last hour, as ``(minute, count)`` pairs, the minute
+    #: counted from the epoch. Only kept while an hourly cap applies.
+    hour_counts: list[tuple[int, int]] = Field(default_factory=list)
 
-    def try_acquire(self, *, now: datetime) -> tuple[bool, float]:
+    def try_acquire(self, *, now: datetime, max_per_hour: int | None = None) -> tuple[bool, float]:
         """Attempt to take one request slot.
 
         Returns ``(granted, wait_seconds)``. ``wait_seconds`` is what the caller
-        should sleep before retrying, honouring any stored ``Retry-After``.
+        should sleep before retrying, honouring any stored ``Retry-After`` and,
+        when ``max_per_hour`` is set, the rolling hour's ceiling.
         """
         if self.next_permitted_at is not None and now < self.next_permitted_at:
             return False, (self.next_permitted_at - now).total_seconds()
+        if max_per_hour is not None and max_per_hour > 0:
+            hourly_wait = self.hourly_wait(now=now, cap=max_per_hour)
+            if hourly_wait > 0:
+                return False, hourly_wait
         elapsed = max(0.0, (now - self.updated_at).total_seconds())
         self.tokens = min(self.burst, self.tokens + elapsed * self.refill_per_second)
         self.updated_at = now
@@ -239,7 +251,50 @@ class RateBudget(BaseModel):
         self.tokens -= 1.0
         self.in_flight += 1
         self.slots_changed_at = now
+        if max_per_hour is not None and max_per_hour > 0:
+            self._count_request(now=now)
         return True, 0.0
+
+    def hourly_wait(self, *, now: datetime, cap: int) -> float:
+        """Seconds until a request fits under ``cap`` in the rolling hour; 0 if now.
+
+        When the hour is full, the wait is until enough of its oldest minutes have
+        passed out of it to leave room for one more.
+        """
+        counts = self._recent_minutes(now=now)
+        total = sum(count for _, count in counts)
+        if total < cap:
+            return 0.0
+        for minute, count in counts:
+            total -= count
+            if total < cap:
+                leaves_at = (minute + _HOUR_MINUTES) * 60
+                return max(1.0, leaves_at - now.timestamp())
+        return 1.0  # pragma: no cover - the loop always empties the hour
+
+    def requests_this_hour(self, *, now: datetime) -> int:
+        """Requests granted in the rolling hour ending now."""
+        return sum(count for _, count in self._recent_minutes(now=now))
+
+    def _recent_minutes(self, *, now: datetime) -> list[tuple[int, int]]:
+        current = int(now.timestamp() // 60)
+        kept = sorted(
+            (minute, count)
+            for minute, count in self.hour_counts
+            if current - _HOUR_MINUTES < minute <= current
+        )
+        if kept != self.hour_counts:
+            self.hour_counts = kept
+        return kept
+
+    def _count_request(self, *, now: datetime) -> None:
+        current = int(now.timestamp() // 60)
+        counts = self._recent_minutes(now=now)
+        if counts and counts[-1][0] == current:
+            counts = [*counts[:-1], (current, counts[-1][1] + 1)]
+        else:
+            counts = [*counts, (current, 1)]
+        self.hour_counts = counts
 
     def release(self, *, now: datetime) -> None:
         self.in_flight = max(0, self.in_flight - 1)

@@ -207,7 +207,7 @@ class RateLimiter:
                 budget.refill_per_second = float(policy.requests_per_second)
                 budget.burst = float(policy.burst or 1)
                 budget.max_concurrent = int(policy.max_concurrent or 1)
-            granted, wait = budget.try_acquire(now=now)
+            granted, wait = budget.try_acquire(now=now, max_per_hour=policy.max_per_hour)
             reclaimed_in = None if granted else budget.slots_reclaimed_in(now=now)
             await uow.tasks.upsert_rate_budget(budget)
             await uow.commit()
@@ -242,7 +242,13 @@ class RateLimiter:
 # * a success clears its strikes;
 # * at ``acquisition_site_block_strikes`` in a row the site is taken to block
 #   automated downloads while it rests: its papers go to a person instead of
-#   waiting on it.
+#   waiting on it;
+# * a site has a ceiling on requests in any rolling hour
+#   (``acquisition_site_hourly_caps`` for named sites, otherwise
+#   ``acquisition_site_max_per_hour``). A pace says how far apart two requests
+#   are, not how many arrive in an afternoon; at the ceiling the site's papers are
+#   deferred like a busy site's. An API asked with its connector's own policy is
+#   held only to a ceiling named for its host, or to the one its policy declares.
 
 SITE_PREFIX = "site|"
 
@@ -264,8 +270,26 @@ class SitePacer:
             max_concurrent=1,
         )
 
+    def policy_for(self, host: str, policy: RatePolicy | None = None) -> RatePolicy:
+        """The pace and hourly ceiling a request to ``host`` is held to.
+
+        A site's own entry in ``acquisition_site_hourly_caps`` always applies. The
+        default ceiling applies to sites fetched at the default pace; a connector
+        that brings its own policy (an API it calls as a program) keeps the ceiling
+        that policy declares.
+        """
+        settings = self.context.settings
+        named = settings.acquisition_site_hourly_caps.get(host.lower())
+        if policy is None:
+            cap = named if named is not None else settings.acquisition_site_max_per_hour
+            return self._policy().model_copy(update={"max_per_hour": cap or None})
+        if named is not None:
+            return policy.model_copy(update={"max_per_hour": named or None})
+        return policy
+
     async def enter(self, host: str, *, policy: RatePolicy | None = None) -> None:
         settings = self.context.settings
+        policy = self.policy_for(host, policy)
         key = site_key(host)
         async with self.context.uow_factory() as uow:
             budget = await uow.tasks.get_rate_budget(key)
@@ -277,7 +301,7 @@ class SitePacer:
                     context={"host": host, "site_blocked": True},
                 ).with_class(ErrorClass.POLICY_BLOCKED)
         try:
-            await RateLimiter(self.context).acquire(key, policy=policy or self._policy())
+            await RateLimiter(self.context).acquire(key, policy=policy)
         except LabAssistantError as exc:
             if exc.error_class is not ErrorClass.RATE_LIMITED:
                 raise

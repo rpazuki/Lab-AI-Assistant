@@ -1082,6 +1082,8 @@ rate_budgets = Table(
     # Times in a row the site pushed back (rate limit, bot wall): each one rests
     # it longer. A success clears them.
     Column("strikes", Integer, nullable=False, server_default=text("0")),
+    # Requests in the rolling hour, as [minute, count] pairs, for an hourly cap.
+    Column("hour_counts", _JSONB, nullable=False, server_default=text("'[]'")),
 )
 
 audit_events = Table(

@@ -1,6 +1,6 @@
 Status: active
 Owner: data steward + admin
-Last verified: 2026-11-18
+Last verified: 2026-12-03
 Source of truth: `packages/python/lab_assistant/policy/rights.py`, `application/acquisition.py`
 
 # Assets and rights
@@ -80,6 +80,33 @@ no lease and counting toward no failure metric.
 
 There is no route that scrapes a page `robots.txt` disallows or bypasses a paywall.
 `robots_blocked` and `licence_not_permitted` are permanent outcomes and never retry.
+Every link a fetch follows, and every redirect hop, is checked against its site's
+`robots.txt` before it is requested (`adapters/connectors/robots.py`). Rules are
+RFC 9309's, longest match first. A site that refuses to show its file (401, 403, 451)
+is read as disallowing everything; one that is down or rate limited is asked again
+later, never taken to permit.
+
+## Is it the paper?
+
+A fetched or uploaded file is attached to its work only once its identity is confirmed
+(`identity_evidence`, rule `identifier-or-title/2`, recorded on the asset). An
+unconfirmed file is kept but never parsed, and its fetch is `identity_mismatch`.
+
+The **front** of a PDF is its metadata (information dictionary and XMP) and its first
+two pages: where a file says which work it is. Past them, DOIs are mostly references.
+
+| The front… | Outcome |
+|---|---|
+| is a notice ("Correction to:", "Erratum to", "Retraction Note to") naming a DOI of its own | refused, unless the work asked for is itself that notice |
+| names the work's DOI, PMID or PMCID (a DOI cut at a line break or set with a typographic hyphen still counts) | confirmed: `identifier` |
+| names another work's DOI, and the work's title is in the file | confirmed: `title`; a preprint server's DOI marks it `preprint`, any other is kept as `identity_conflict` for review |
+| names another work's DOI, without the title | refused: the file is another paper that cites this one |
+| names no DOI | the identifier anywhere in the first three pages, else the title |
+
+Funder DOIs (`10.13039/…`) and journal DOIs (`…/(ISSN)…`) name no work and are not
+read as one. Measured on the 1,225 open-access files pacq fetched for the lab, the rule
+changed no file from confirmed to refused, confirmed two the previous rule could not,
+and kept a second DOI on six files that are the same article under two DOIs.
 
 ## Scanning
 

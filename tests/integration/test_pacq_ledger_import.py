@@ -163,6 +163,37 @@ class TestReadingTheLedger:
         list(bulk_files(read_ledger(pacq.ledger)))
         assert pacq.ledger.read_bytes() == before
 
+    def test_a_folder_it_may_not_enter_is_one_clear_error(self, pacq: Pacq, monkeypatch) -> None:
+        """Seen on a server: the container's user could not enter a folder copied by scp."""
+        from lab_assistant.adapters.pacq_ledger import FilesUnreadable
+
+        pacq.hold("open", "10.1234/open", _pdf(first_page="Open."))
+
+        def denied(self: Path) -> bool:
+            raise PermissionError(13, "Permission denied", str(self))
+
+        monkeypatch.setattr(Path, "is_file", denied)
+        with pytest.raises(FilesUnreadable, match="chmod -R a\\+rX"):
+            read_ledger(pacq.ledger)
+
+    def test_one_unreadable_file_is_reported_and_the_rest_go_on(
+        self, pacq: Pacq, monkeypatch
+    ) -> None:
+        locked = pacq.hold("locked", "10.1234/locked", _pdf(first_page="Locked."))
+        pacq.hold("open", "10.1234/open", _pdf(first_page="Open."))
+        read_bytes = Path.read_bytes
+
+        def guarded(self: Path) -> bytes:
+            if self == locked:
+                raise PermissionError(13, "Permission denied", str(self))
+            return read_bytes(self)
+
+        monkeypatch.setattr(Path, "read_bytes", guarded)
+        first, second = list(bulk_files(read_ledger(pacq.ledger)))
+        assert isinstance(first, Refusal) and first.outcome == "rejected"
+        assert first.detail == "cannot be read: Permission denied"
+        assert isinstance(second, BulkFile)
+
     def test_something_else_is_not_read_as_a_ledger(self, tmp_path: Path) -> None:
         from lab_assistant.adapters.pacq_ledger import NotALedger
 

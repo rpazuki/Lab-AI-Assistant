@@ -12,6 +12,7 @@ that leaves the queue behind.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -500,10 +501,12 @@ def _safe_filename(filename: str | None) -> str | None:
     return cleaned[:120] or None
 
 
-#: DOI prefixes of preprint servers: bioRxiv and medRxiv, Research Square,
-#: Preprints.org, arXiv, OSF and its family, SSRN, ChemRxiv, Authorea.
+#: DOI prefixes of preprint servers: bioRxiv and medRxiv (the old prefix and the
+#: one bioRxiv prints from 2026), Research Square, Preprints.org, arXiv, OSF and
+#: its family, SSRN, ChemRxiv, Authorea.
 PREPRINT_DOI_PREFIXES = (
     "10.1101/",
+    "10.64898/",
     "10.21203/",
     "10.20944/",
     "10.48550/",
@@ -516,10 +519,43 @@ PREPRINT_DOI_PREFIXES = (
 )
 #: The identity rule an asset was checked by, recorded with it, so a file checked
 #: by an older rule is checked again and one checked by this rule is not.
-IDENTITY_RULE = "identifier-or-title/1"
+#:
+#: ``/2`` reads where a file says what it is before anywhere else. ``/1`` took the
+#: expected DOI anywhere in the first three pages as proof, and a paper's second
+#: and third pages are often its references: a file *citing* the paper passed as
+#: the paper, and so did a correction notice, which prints the corrected
+#: article's DOI and title beside its own DOI.
+IDENTITY_RULE = "identifier-or-title/2"
 #: A title shorter than this matches too much of any page to identify a paper.
 MIN_TITLE_WORDS = 5
 MIN_TITLE_CHARACTERS = 30
+#: Where a PDF says which work it is: its metadata, its first page, and its second
+#: behind a cover page. Past them the DOIs are other papers'. Measured by pacq,
+#: the tool that fetched the lab's corpus first, on the 1,222 PDFs it held.
+FRONT_PAGES = 2
+
+#: A DOI in extracted text. Stops at whitespace, so one broken across a line is
+#: read cut short; ``same_doi`` allows for that.
+_DOI_IN_TEXT = re.compile(r"10\.\d{4,9}/[^\s\"<>]+", re.IGNORECASE)
+#: Shortest tail after the slash for a cut-short DOI to count as the expected one.
+_SHORTEST_SUFFIX = 4
+#: Crossref's Funder Registry: DOIs that name funders, printed in acknowledgements.
+FUNDER_DOI_PREFIX = "10.13039/"
+#: Dashes text extraction gives for the hyphen in a DOI. Wiley typesets its DOIs
+#: with U+2010, and a DOI read with it never matched the one a source recorded.
+_DASHES = str.maketrans({"‐": "-", "‑": "-", "‒": "-", "–": "-", "−": "-", "\xad": None})
+#: The heading of a notice about another article. Such a notice prints that
+#: article's DOI and its whole title, so neither says the file is the article.
+_NOTICE = re.compile(
+    r"\b(?:correction|corrigendum|erratum|retraction(?: note)?|expression of concern)"
+    r"\s+(?:to|of|for)\b\s*[:“\"‘']",
+    re.IGNORECASE,
+)
+
+
+def _not_a_work(doi: str) -> bool:
+    """A DOI that names something other than a work: a funder, or a whole journal."""
+    return doi.startswith(FUNDER_DOI_PREFIX) or "(issn)" in doi
 
 
 @dataclass(frozen=True, slots=True)
@@ -530,19 +566,60 @@ class IdentityEvidence:
     ``title`` (its title is, word for word). ``version`` is ``preprint`` when
     the file carries a preprint server's DOI or an arXiv id: Unpaywall offers a
     preprint as the open copy of the published paper, and that preprint has its
-    own DOI, so only its title says it is the same work.
+    own DOI, so only its title says it is the same work. ``conflicting_doi`` is
+    a DOI the file names as its own that is not the paper's. Refused, it says
+    which work the file is instead. Accepted on the title, it is kept for a
+    person to look at: on the lab's corpus such files were the paper under a
+    second DOI (a journal that changed publisher, a book series, a repository).
     """
 
     verified: bool
     basis: str | None = None
     version: str | None = None
+    conflicting_doi: str | None = None
 
     def as_metadata(self) -> dict[str, Any]:
         return {
             "identity_basis": self.basis,
             "version": self.version,
             "identity_rule": IDENTITY_RULE,
+            **({"identity_conflict": self.conflicting_doi} if self.conflicting_doi else {}),
         }
+
+
+def _doi_form(doi: str) -> str:
+    """A DOI as two copies of it can be compared: lower case, no prefix or punctuation.
+
+    A closing bracket is kept when the DOI opened one: ``S0167-4889(99)00087-7``
+    must not lose its own bracket to a sentence's.
+    """
+    doi = doi.strip().lower()
+    for prefix in ("https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "doi:"):
+        if doi.startswith(prefix):
+            doi = doi[len(prefix) :]
+    # HAL's cover page prints "⟨10.1007/…⟩"; text extraction keeps the bracket.
+    doi = doi.rstrip(".,;:]⟩〉>»”’'\"")
+    while doi.endswith(")") and doi.count(")") > doi.count("("):
+        doi = doi[:-1]
+    return doi
+
+
+def same_doi(found: str, expected: str) -> bool:
+    """Whether a DOI read out of a file is the expected one.
+
+    Text extraction runs a DOI into the next word (``10.1101/022350doi``) or cuts
+    it at a line break (``10.21474/ijar01``); both are read as the DOI they
+    mangle. A DOI that goes on with more digits is a different DOI.
+    """
+    found, expected = _doi_form(found), _doi_form(expected)
+    if not found or not expected:
+        return False
+    if found == expected:
+        return True
+    if found.startswith(expected):
+        return found[len(expected)].isalpha() and not expected[-1].isalpha()
+    suffix = found.split("/", 1)[1] if "/" in found else ""
+    return expected.startswith(found) and len(suffix) >= _SHORTEST_SUFFIX
 
 
 def _plain(text: str) -> str:
@@ -558,11 +635,28 @@ def identity_evidence(
 ) -> IdentityEvidence:
     """Confirm the bytes belong to the intended work, and say how.
 
-    Looks for a strong identifier, then the work's title, in the first part of
-    the document. When neither is there, identity cannot be confirmed and the
-    asset stays unverified rather than being assumed correct.
+    The front is a PDF's metadata and its first ``FRONT_PAGES`` pages: where a
+    file says which work it is. In order:
+
+    1. **A notice about the paper is not the paper.** A front headed "Correction
+       to:", "Erratum to", "Retraction Note to" and the like, naming a DOI of
+       its own, is refused however much of the paper it prints, unless the
+       paper asked for is itself such a notice.
+    2. **The front names the paper's identifier.** A DOI mangled by text
+       extraction (cut at a line break, run into the next word, set with a
+       typographic hyphen) still counts.
+    3. **The front names another work's DOI.** With the paper's title the file
+       is accepted: a preprint is marked as one, and any other DOI is kept on the
+       record. Without it the file is another paper, one that merely cites this
+       one in its references, and is refused.
+    4. **The front names no DOI.** As under ``/1``: the identifier anywhere in
+       what was read, then the title.
+
+    Funder and journal DOIs name no work and are not read as one. When nothing
+    confirms it, the asset stays unverified rather than being assumed correct.
     """
     values = []
+    dois = []
     for identifier in expected:
         try:
             value = normalise_identifier(identifier.scheme, identifier.value).casefold()
@@ -570,17 +664,44 @@ def identity_evidence(
             continue
         if value:
             values.append(value)
-    text = content[:200_000].decode("utf-8", errors="ignore")
+            if identifier.scheme is IdentifierScheme.DOI:
+                dois.append(value)
+    raw = content[:200_000].decode("utf-8", errors="ignore").translate(_DASHES)
+    front = rest = ""
     # A PDF keeps its text compressed, so its bytes almost never show the DOI;
     # its metadata and first pages, read as text, usually do.
     if content.startswith(b"%PDF"):
-        text = f"{text}\n{_pdf_head_text(content)}"
-    folded = text.casefold()
-    if values and any(value in folded for value in values):
+        metadata, pages = _pdf_head(content)
+        front = "\n".join([metadata, *pages[:FRONT_PAGES]]).translate(_DASHES)
+        rest = "\n".join(pages[FRONT_PAGES:]).translate(_DASHES)
+    front_folded = front.casefold()
+    named = [_doi_form(found) for found in _DOI_IN_TEXT.findall(front)]
+    named = [found for found in named if found and not _not_a_work(found)]
+    others = [found for found in named if not any(same_doi(found, doi) for doi in dois)]
+
+    # Unless the paper asked for is itself a notice: an erratum's own record
+    # names the article it corrects, and its file rightly does too.
+    if others and _NOTICE.search(front) and not _NOTICE.search(title or ""):
+        return IdentityEvidence(verified=False, conflicting_doi=others[0])
+    if values and (any(value in front_folded for value in values) or len(others) < len(named)):
         return IdentityEvidence(verified=True, basis="identifier")
+
+    text = f"{raw}\n{front}\n{rest}"
+    folded = text.casefold()
     words = _plain(title or "")
     long_enough = len(words.split()) >= MIN_TITLE_WORDS and len(words) >= MIN_TITLE_CHARACTERS
-    if long_enough and words in _plain(text):
+    titled = long_enough and words in _plain(text)
+    if others:
+        if not titled:
+            return IdentityEvidence(verified=False, conflicting_doi=others[0])
+        preprints = [found for found in others if found.startswith(PREPRINT_DOI_PREFIXES)]
+        if preprints or "arxiv:" in front_folded:
+            return IdentityEvidence(verified=True, basis="title", version="preprint")
+        return IdentityEvidence(verified=True, basis="title", conflicting_doi=others[0])
+
+    if values and any(value in folded for value in values):
+        return IdentityEvidence(verified=True, basis="identifier")
+    if titled:
         preprint = any(prefix in folded for prefix in PREPRINT_DOI_PREFIXES) or ("arxiv:" in folded)
         return IdentityEvidence(
             verified=True, basis="title", version="preprint" if preprint else None
@@ -588,22 +709,36 @@ def identity_evidence(
     return IdentityEvidence(verified=False)
 
 
-def _pdf_head_text(content: bytes, *, pages: int = 3) -> str:
-    """A PDF's metadata and first pages as text; empty when it cannot be read."""
+def _pdf_head(content: bytes, *, pages: int = 3) -> tuple[str, list[str]]:
+    """A PDF's metadata (its information and XMP) and its first pages, as text.
+
+    Empty when it cannot be read: the identity check then has the raw bytes only.
+    """
     import io
 
     try:
         from pypdf import PdfReader
     except ModuleNotFoundError:  # pragma: no cover - the parsers extra is absent
-        return ""
+        return "", []
     try:
         reader = PdfReader(io.BytesIO(content))
         metadata: Any = reader.metadata or {}
         texts = [str(value) for value in metadata.values() if isinstance(value, str)]
-        texts += [(page.extract_text() or "") for page in reader.pages[:pages]]
     except Exception:
-        return ""
-    return "\n".join(texts)
+        return "", []
+    try:
+        packet = reader.trailer["/Root"].get("/Metadata")
+        if packet is not None:
+            texts.append(packet.get_object().get_data().decode("utf-8", errors="replace"))
+    except Exception:
+        pass  # an unreadable XMP packet takes nothing from the rest
+    read: list[str] = []
+    for page in reader.pages[:pages]:
+        try:
+            read.append(page.extract_text() or "")
+        except Exception:
+            read.append("")
+    return "\n".join(texts), read
 
 
 #: What a plan asks to do with the paper it fetches.

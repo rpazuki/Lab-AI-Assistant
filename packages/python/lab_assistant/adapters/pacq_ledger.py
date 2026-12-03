@@ -42,6 +42,7 @@ from lab_assistant.application.bulk_import import BulkFile
 
 __all__ = [
     "IMPORTED_CLASSES",
+    "FilesUnreadable",
     "LedgerFile",
     "NotALedger",
     "Refusal",
@@ -70,6 +71,26 @@ _CC_URL = re.compile(
 
 class NotALedger(Exception):
     """The file is not a pacq ledger this reader understands."""
+
+
+class FilesUnreadable(Exception):
+    """The ledger's files are there, but this process may not look at them.
+
+    Said once, with the fix, rather than as a traceback: the command usually runs
+    in a container as a user of its own, and a folder copied in with ``scp`` is
+    often readable only by the person who copied it.
+    """
+
+
+def _is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except PermissionError as exc:
+        raise FilesUnreadable(
+            f"permission denied reading {path.parent}. This command runs as its own "
+            "user, which must be able to read pacq's folder: run "
+            "`chmod -R a+rX <pacq folder>` on the host and try again"
+        ) from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,14 +168,14 @@ def read_ledger(
         if access_class not in wanted:
             continue
         stored = _resolve(str(path), root)
-        rendering = stored.with_suffix(".xml").is_file()
+        rendering = _is_file(stored.with_suffix(".xml"))
         pdf = stored.with_suffix(".pdf")
         files.append(
             LedgerFile(
                 work_id=str(work_id),
                 doi=str(doi or ""),
                 stored=stored,
-                pdf=pdf if pdf.is_file() else None,
+                pdf=pdf if _is_file(pdf) else None,
                 rendering=rendering,
                 sha256=str(sha256),
                 byte_length=int(size),
@@ -249,7 +270,12 @@ def bulk_files(entries: Iterable[LedgerFile]) -> Iterator[BulkFile | Refusal]:
                 "only the publisher's XML is held, and nothing here parses it yet",
             )
             continue
-        content = _content(entry, entry.pdf)
+        try:
+            content = _content(entry, entry.pdf)
+        except OSError as exc:
+            # One unreadable file is reported and the rest go on.
+            yield Refusal("rejected", entry.pdf.name, f"cannot be read: {exc.strerror}")
+            continue
         if isinstance(content, str):
             yield Refusal("rejected", entry.pdf.name, content)
             continue

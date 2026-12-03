@@ -1,6 +1,6 @@
 Status: active
 Owner: platform + connector owners
-Last verified: 2026-08-12
+Last verified: 2026-12-03
 Source of truth: `packages/python/lab_assistant/contracts/connector.py`
 
 # Connector SDK
@@ -67,6 +67,21 @@ whose site is busy or resting is **deferred**: nothing is sent, no attempt is
 recorded, and the task is queued again without spending one of its tries. After
 `LAB_ACQUISITION_SITE_BLOCK_STRIKES` in a row, a resting site's papers go to a person
 as blocked. Each attempt records `source_host`, which Collection progress groups by.
+
+A pace says how far apart two requests are, not how many arrive in an afternoon, so
+each site also has a **ceiling per rolling hour**, counted on the same shared row:
+`LAB_ACQUISITION_SITE_HOURLY_CAPS` for named sites (`host=n,host2=n`, or a JSON object),
+otherwise `LAB_ACQUISITION_SITE_MAX_PER_HOUR` (600; 0 for none). The named defaults are
+the ceilings pacq measured publishers tolerating while it fetched the lab's corpus:
+200 an hour for Springer, Nature, ScienceDirect, ACS and Wiley, 400 for Elsevier's API.
+A request at the ceiling is deferred like a busy site's. A connector calling an API
+with its own `RatePolicy` is held to the ceiling that policy declares
+(`RatePolicy.max_per_hour`), or to one named for its host.
+
+Before a site is asked for a file it is asked for its **`robots.txt`**, through the
+same gate, and a path the file disallows is never requested: `robots_blocked`,
+permanent. Rules are cached per site for a day in each worker. See
+[assets and rights](../data-contracts/assets-and-rights.md#the-acquisition-ladder).
 
 ## What a deployment actually has
 

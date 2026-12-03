@@ -2106,7 +2106,7 @@ def _ledger_files(args: argparse.Namespace) -> Any:
         entries = pacq_ledger.read_ledger(
             ledger, root=Path(args.pacq_root) if args.pacq_root else None
         )
-    except pacq_ledger.NotALedger as exc:
+    except (pacq_ledger.NotALedger, pacq_ledger.FilesUnreadable) as exc:
         print(str(exc), file=sys.stderr)
         return None
     left = {

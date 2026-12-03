@@ -208,7 +208,8 @@ class TestUnpaywallFetch:
             )
         )
         assert raw.content == PDF and raw.declared_media_type == "application/pdf"
-        assert seen == ["https://journal.example/paper.pdf"]  # no lookup was needed
+        # The site's robots.txt, then the link itself: no lookup was needed.
+        assert seen == ["https://journal.example/robots.txt", "https://journal.example/paper.pdf"]
 
     async def test_without_a_link_unpaywall_is_asked_for_one(self) -> None:
         seen: list[str] = []
@@ -230,7 +231,11 @@ class TestUnpaywallFetch:
             AcquisitionRequest(identifiers=(DOI,), route="open_repository")
         )
         assert raw.content == PDF
-        assert seen == ["https://api.unpaywall.org/v2/10.1000/yeast", "https://repo.example/a.pdf"]
+        assert seen == [
+            "https://api.unpaywall.org/v2/10.1000/yeast",
+            "https://repo.example/robots.txt",
+            "https://repo.example/a.pdf",
+        ]
 
     async def test_a_redirect_is_followed_and_checked_again(self) -> None:
         seen: list[str] = []
@@ -248,7 +253,13 @@ class TestUnpaywallFetch:
                 identifiers=(), route="open_repository", target_url="https://doi.example/x"
             )
         )
-        assert raw.content == PDF and seen == ["https://doi.example/x", "https://cdn.example/x.pdf"]
+        # Each hop is another site, whose own robots.txt is read before it is asked.
+        assert raw.content == PDF and seen == [
+            "https://doi.example/robots.txt",
+            "https://doi.example/x",
+            "https://cdn.example/robots.txt",
+            "https://cdn.example/x.pdf",
+        ]
 
         to_local = _unpaywall(
             {
@@ -419,8 +430,9 @@ class TestUnpaywallPacesEachSite:
             {"https://journal.example/p.pdf": httpx.Response(200, content=PDF)}, seen
         )
         await connector.acquire(self.request, gate=gate)
-        assert gate.entered == ["journal.example"]
-        assert gate.left == [("journal.example", False, True)]
+        # robots.txt is a request to the site too, and is paced like one.
+        assert gate.entered == ["journal.example", "journal.example"]
+        assert gate.left == [("journal.example", False, True), ("journal.example", False, True)]
 
     async def test_a_bot_wall_is_a_push_back_not_a_sign_in_page(self) -> None:
         gate = _Gate()

@@ -96,6 +96,10 @@ class RatePolicy(BaseModel):
     requests_per_second: float = 1.0
     burst: int = 1
     max_concurrent: int = 1
+    #: Most requests in any rolling hour; ``None`` is no ceiling. A rate governs
+    #: the gap between two requests and says nothing about how many there are in
+    #: an afternoon: half a request a second is 1,800 an hour at one publisher.
+    max_per_hour: int | None = None
     #: Contact identity some scholarly services require on every request.
     requires_request_identity: bool = True
     respect_retry_after: bool = True
