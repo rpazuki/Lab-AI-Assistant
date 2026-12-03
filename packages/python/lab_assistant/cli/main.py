@@ -458,6 +458,28 @@ def _parser() -> argparse.ArgumentParser:
     import_folder.add_argument(
         "--dry-run", action="store_true", help="report matches without importing anything"
     )
+    import_ledger = acquisition_sub.add_parser(
+        "import-ledger",
+        help="import the open-access files a pacq ledger holds into the acquisitions waiting "
+        "for them, matched by the DOI each was fetched for",
+    )
+    import_ledger.add_argument(
+        "ledger", help="pacq's ledger, <pacq>/state/ledger.sqlite (opened read-only)"
+    )
+    import_ledger.add_argument(
+        "--pacq-root",
+        default=None,
+        help="folder the ledger's file paths start from (default: the ledger folder's parent)",
+    )
+    import_ledger.add_argument("--workspace", required=True, help="workspace slug")
+    import_ledger.add_argument("--actor", required=True, help="user id the imports are made as")
+    import_ledger.add_argument("--access-basis", default="open_access_copy")
+    import_ledger.add_argument(
+        "--attestation", default="", help="how these copies were obtained; required to import"
+    )
+    import_ledger.add_argument(
+        "--dry-run", action="store_true", help="report matches without importing anything"
+    )
 
     package = subparsers.add_parser("package", help="export package operations")
     package_sub = package.add_subparsers(dest="package_command", required=True)
@@ -2053,28 +2075,83 @@ async def _template(args: argparse.Namespace, settings: Settings) -> int:
             await hook()
 
 
-async def _acquisition(args: argparse.Namespace, settings: Settings) -> int:
-    """`lab acquisition import-folder`: the server-side bulk import.
-
-    The same service as the web drop, so a folder imported here gets exactly the
-    checks a file dropped in the browser does. Batches of the service's maximum
-    size are sent in turn, so a large folder is not one all-or-nothing request.
-    """
-    from pathlib import Path
-
-    from lab_assistant.application.bulk_import import MAX_FILES, BulkFile, BulkImportService
-    from lab_assistant.application.context import resolve_actor
-    from lab_assistant_api.deps import build_container
+def _folder_files(args: argparse.Namespace) -> Any:
+    """`import-folder`'s files, read one at a time; ``None`` when there are none."""
+    from lab_assistant.application.bulk_import import BulkFile
 
     folder = Path(args.folder)
     if not folder.is_dir():
         print(f"{folder} is not a directory", file=sys.stderr)
-        return 1
+        return None
     paths = sorted(path for path in folder.iterdir() if path.suffix.lower() == ".pdf")
     if not paths:
         print(f"no PDF files in {folder}", file=sys.stderr)
+        return None
+    return (
+        BulkFile(filename=path.name, content=path.read_bytes(), media_type="application/pdf")
+        for path in paths
+    )
+
+
+def _ledger_files(args: argparse.Namespace) -> Any:
+    """`import-ledger`'s files, read one at a time; ``None`` when there are none."""
+    from lab_assistant.adapters import pacq_ledger
+
+    ledger = Path(args.ledger)
+    if not ledger.is_file():
+        print(f"{ledger} is not a file", file=sys.stderr)
+        return None
+    try:
+        classes = pacq_ledger.classes_in(ledger)
+        entries = pacq_ledger.read_ledger(
+            ledger, root=Path(args.pacq_root) if args.pacq_root else None
+        )
+    except pacq_ledger.NotALedger as exc:
+        print(str(exc), file=sys.stderr)
+        return None
+    left = {
+        name: count
+        for name, count in sorted(classes.items())
+        if name not in pacq_ledger.IMPORTED_CLASSES
+    }
+    print(
+        f"{len(entries)} file(s) in {', '.join(sorted(pacq_ledger.IMPORTED_CLASSES))}"
+        + (
+            "; not read: " + ", ".join(f"{count} {name}" for name, count in left.items())
+            if left
+            else ""
+        )
+    )
+    if not entries:
+        return None
+    return pacq_ledger.bulk_files(entries)
+
+
+async def _acquisition(
+    args: argparse.Namespace, settings: Settings, *, container: Any | None = None
+) -> int:
+    """`lab acquisition import-folder` and `import-ledger`: server-side bulk imports.
+
+    The same service as the web drop, so a file imported here gets exactly the
+    checks a file dropped in the browser does. Batches of the service's maximum
+    size are sent in turn, so a large import is not one all-or-nothing request,
+    and files are read only as their batch is filled. ``container`` is injectable
+    so a test drives the same code an operator does.
+    """
+    from lab_assistant.application.bulk_import import MAX_FILES, BulkFile, BulkImportService
+    from lab_assistant.application.context import resolve_actor
+
+    if args.acquisition_command == "import-ledger":
+        files = _ledger_files(args)
+    else:
+        files = _folder_files(args)
+    if files is None:
         return 1
-    container = build_container(settings)
+    owned = container is None
+    if container is None:
+        from lab_assistant_api.deps import build_container
+
+        container = build_container(settings)
     try:
         async with container.context.uow_factory() as uow:
             workspace = await uow.workspaces.get_by_slug(args.workspace.lower())
@@ -2086,13 +2163,18 @@ async def _acquisition(args: argparse.Namespace, settings: Settings) -> int:
         )
         service = BulkImportService(container.context, container.orchestrator)
         totals: dict[str, int] = {}
-        for start in range(0, len(paths), MAX_FILES):
-            batch = [
-                BulkFile(
-                    filename=path.name, content=path.read_bytes(), media_type="application/pdf"
-                )
-                for path in paths[start : start + MAX_FILES]
-            ]
+
+        def report(outcome: str, filename: str, plan_id: Any, detail: str | None) -> None:
+            totals[outcome] = totals.get(outcome, 0) + 1
+            print(
+                f"{outcome:<9}  {filename}"
+                + (f"  plan={plan_id}" if plan_id else "")
+                + (f"  ({detail})" if detail else "")
+            )
+
+        batch: list[Any] = []
+
+        async def send() -> None:
             for result in await service.run(
                 actor,
                 files=batch,
@@ -2100,18 +2182,27 @@ async def _acquisition(args: argparse.Namespace, settings: Settings) -> int:
                 attestation=args.attestation,
                 dry_run=args.dry_run,
             ):
-                totals[result.outcome.value] = totals.get(result.outcome.value, 0) + 1
-                print(
-                    f"{result.outcome.value:<9}  {result.filename}"
-                    + (f"  plan={result.plan_id}" if result.plan_id else "")
-                    + (f"  ({result.detail})" if result.detail else "")
-                )
+                report(result.outcome.value, result.filename, result.plan_id, result.detail)
+            batch.clear()
+
+        for item in files:
+            if not isinstance(item, BulkFile):
+                # Refused before matching: the ledger's file is missing or changed,
+                # or there is nothing importable for it yet.
+                report(item.outcome, item.filename, None, item.detail)
+                continue
+            batch.append(item)
+            if len(batch) == MAX_FILES:
+                await send()
+        if batch:
+            await send()
         print(json.dumps(totals, sort_keys=True))
         failed = totals.get("rejected", 0)
         return 1 if failed else 0
     finally:
-        for hook in container.shutdown:
-            await hook()
+        if owned:
+            for hook in container.shutdown:
+                await hook()
 
 
 async def _release(args: argparse.Namespace, settings: Settings) -> int:

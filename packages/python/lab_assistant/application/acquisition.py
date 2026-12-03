@@ -12,6 +12,7 @@ that leaves the queue behind.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -237,12 +238,20 @@ class AcquisitionService:
         access_basis: str,
         attestation: str,
         declared_media_type: str | None = None,
+        licence_expression: str | None = None,
+        source: Mapping[str, Any] | None = None,
     ) -> Asset:
         """The assisted loop's terminal step.
 
         Runs exactly the same integrity, malware, identity, and rights checks as
         automatic acquisition, attaches the asset to the original plan, and lets
         the caller resume downstream tasks.
+
+        ``licence_expression`` is the licence the place the file came from
+        declared, when the uploader knows it. Without it an openly licensed paper
+        was decided as an unlicensed one, and got only what one person's attested
+        access allows. ``source`` is kept with the asset as its provenance: which
+        tool fetched it, from where, and when.
         """
         self._context.require_installation(InstallationCapability.ACQUIRE_SOURCES)
         actor.require(Capability.UPLOAD_ASSET)
@@ -262,7 +271,7 @@ class AcquisitionService:
             actor,
             subject_type="manifestation",
             subject_id=manifestation_id,
-            licence_expression=None,
+            licence_expression=licence_expression,
             access_basis=access_basis,
             route=AcquisitionRoute.USER_ASSISTED,
             user_attestation=attestation,
@@ -291,6 +300,7 @@ class AcquisitionService:
             ),
             uploaded_by=actor.user_id,
             expected_title=summary.title if summary else None,
+            source=source,
         )
         async with context.uow_factory() as uow:
             await uow.audit.append(
@@ -340,6 +350,7 @@ class AcquisitionService:
         uploaded_by: UUID | None = None,
         attempt: AcquisitionAttempt | None = None,
         expected_title: str | None = None,
+        source: Mapping[str, Any] | None = None,
     ) -> Asset:
         """Quarantine, validate, scan, verify identity, then register."""
         self._context.require_installation(InstallationCapability.ACQUIRE_SOURCES)
@@ -423,6 +434,7 @@ class AcquisitionService:
                 "uploaded_by": str(uploaded_by) if uploaded_by else None,
                 "malware_scan_detail": scan_detail,
                 **evidence.as_metadata(),
+                **({"source": dict(source)} if source else {}),
             },
         )
         async with context.uow_factory() as uow:

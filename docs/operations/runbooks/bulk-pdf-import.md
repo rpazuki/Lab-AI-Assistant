@@ -1,7 +1,8 @@
 Status: active
 Owner: steward + operator
-Last verified: 2026-11-20
-Source of truth: `packages/python/lab_assistant/application/bulk_import.py`
+Last verified: 2026-12-03
+Source of truth: `packages/python/lab_assistant/application/bulk_import.py`,
+`packages/python/lab_assistant/adapters/pacq_ledger.py`
 
 # Runbook: importing a folder of PDFs
 
@@ -30,6 +31,37 @@ colleague's folder — rather than one at a time.
 Both use the same service, and every import is an assisted upload in every respect:
 rights decision, integrity and malware checks, identity check, then a parse task.
 
+## From pacq's ledger
+
+When the papers were fetched by pacq (the Papers_acquisition project), import from its
+ledger rather than its folders. The ledger knows what a folder does not: the DOI each
+file was fetched for, the licence it came under, and its open-access status.
+
+```bash
+lab acquisition import-ledger /path/to/pacq/state/ledger.sqlite --workspace rlalab \
+  --actor <user-id> --attestation "Open-access copies fetched by pacq." --dry-run
+```
+
+* The ledger is opened **read-only**; pacq may be running.
+* Only `open_access` files are read. The first line of the report says how many files
+  in other classes (`licensed`) were left alone.
+* A file is matched by the DOI it was fetched for, not by its name or first page.
+* The **publisher's original bytes** are imported. pacq writes each PDF's DOI into it as
+  bytes appended to the file; the ledger's checksum still covers the original, which is
+  checked and imported without the appendix, so the identity check reads what the
+  publisher sent and not pacq's claim about it. A file whose checksum no longer matches
+  is `rejected`.
+* A paper pacq fetched as XML is imported as the PDF pacq typeset from it, once the XML
+  beside it matches the ledger; its provenance says `typeset_from_xml`. XML with no PDF
+  beside it is `skipped` until a parser for that XML exists.
+* The licence pacq recorded goes into the rights decision, so a Creative Commons paper
+  meets the open-licence rule. Where, how and when the file was fetched is kept on the
+  asset as `metadata.source`.
+
+Paths in the ledger are taken from pacq's project folder, the parent of `state/`; give
+`--pacq-root` if the files have been moved. Running it again imports only what is still
+waiting: a paper already acquired is reported `unmatched`, with its status.
+
 ## How a file is matched
 
 By DOI, PMID or PMCID only — never by title — taken from the file name
@@ -41,9 +73,10 @@ is full of other papers' DOIs.
 |---|---|---|
 | `imported` | matched and accepted; parsing is queued | nothing |
 | `blocked` | accepted, but the malware scan did not pass | see [Malware detected](malware-detected.md) |
-| `unmatched` | no waiting acquisition has its identifiers | rename the file to its DOI, or assign it by hand in the browser |
+| `unmatched` | no waiting acquisition has its identifiers; the detail says if its paper is already acquired | rename the file to its DOI, or assign it by hand in the browser |
+| `skipped` | (ledger import only) nothing importable yet, such as XML with no PDF | nothing until a parser for it exists |
 | `ambiguous` | it names several waiting works, or another file in the batch already took its acquisition | assign it by hand |
-| `rejected` | a check refused it (rights, size, type, identity) | the detail says which; do not retry the same file blindly |
+| `rejected` | a check refused it (rights, size, type, identity), or a ledger file is gone or changed | the detail says which; do not retry the same file blindly |
 
 ## Do not
 

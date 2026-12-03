@@ -16,6 +16,11 @@ Only the first page is read, deliberately: the reference list of any paper is
 full of other papers' DOIs, and a match on one of those would attach the wrong
 document to a work. A file whose identifiers point at more than one waiting
 plan is reported as ambiguous and left for a person, never guessed.
+
+A file can instead arrive with the DOI it was fetched for, from the record the
+fetching tool kept (``lab acquisition import-ledger``). Then that DOI is matched
+on and the file is not read for one. It still proves nothing about the bytes:
+the identity check reads the file itself, exactly as for any other upload.
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ from __future__ import annotations
 import io
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -80,6 +85,13 @@ class BulkFile:
     filename: str
     content: bytes
     media_type: str | None = None
+    #: The DOIs the fetching tool's own record says this file is. When given,
+    #: they are matched on in place of the file name and first page.
+    dois: tuple[str, ...] = ()
+    #: The licence the place the file came from declared, if anyone recorded it.
+    licence_expression: str | None = None
+    #: Where the file came from, kept with the asset as its provenance.
+    source: Mapping[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -169,12 +181,24 @@ class BulkImportService:
 
     async def waiting_plans(self, actor: ActorContext) -> dict[str, list[tuple[UUID, UUID, UUID]]]:
         """Identifier key -> [(plan id, work id, manifestation id)] for waiting plans."""
-        index: dict[str, list[tuple[UUID, UUID, UUID]]] = {}
+        waiting, _ = await self._plan_index(actor)
+        return waiting
+
+    async def _plan_index(
+        self, actor: ActorContext
+    ) -> tuple[dict[str, list[tuple[UUID, UUID, UUID]]], dict[str, str]]:
+        """Waiting plans by identifier key, and the status of every other plan's keys.
+
+        The second is only for the report: a file whose paper is already acquired
+        and one whose paper this workspace has never heard of are both unmatched,
+        and a person deciding what to do next needs to know which.
+        """
+        waiting: dict[str, list[tuple[UUID, UUID, UUID]]] = {}
+        settled: dict[str, str] = {}
         async with self._context.uow_factory() as uow:
             plans = await uow.assets.list_plans(actor.workspace_id)
             for plan in plans:
-                if plan.status not in WAITING_PLAN_STATES or not plan.manifestation_ids:
-                    continue
+                is_waiting = plan.status in WAITING_PLAN_STATES and bool(plan.manifestation_ids)
                 for identifier in await uow.works.list_identifiers(
                     actor.workspace_id, plan.work_id
                 ):
@@ -185,10 +209,14 @@ class BulkImportService:
                     ):
                         continue
                     key = f"{identifier.scheme.value}:{identifier.value_normalized}"
+                    if not is_waiting:
+                        if plan.status not in WAITING_PLAN_STATES:
+                            settled.setdefault(key, plan.status)
+                        continue
                     entry = (plan.id, plan.work_id, plan.manifestation_ids[0])
-                    if entry not in index.setdefault(key, []):
-                        index[key].append(entry)
-        return index
+                    if entry not in waiting.setdefault(key, []):
+                        waiting[key].append(entry)
+        return waiting, settled
 
     async def run(
         self,
@@ -207,7 +235,7 @@ class BulkImportService:
             raise ValidationFailure(f"at most {MAX_FILES} files per batch; split the folder")
         if not dry_run and not attestation.strip():
             raise ValidationFailure("an attestation is required to import")
-        index = await self.waiting_plans(actor)
+        index, settled = await self._plan_index(actor)
         claimed: set[UUID] = set()
         results: list[FileResult] = []
         for item in files:
@@ -216,6 +244,7 @@ class BulkImportService:
                     actor,
                     item,
                     index=index,
+                    settled=settled,
                     claimed=claimed,
                     access_basis=access_basis,
                     attestation=attestation,
@@ -249,6 +278,7 @@ class BulkImportService:
         item: BulkFile,
         *,
         index: dict[str, list[tuple[UUID, UUID, UUID]]],
+        settled: dict[str, str],
         claimed: set[UUID],
         access_basis: str,
         attestation: str,
@@ -256,20 +286,33 @@ class BulkImportService:
     ) -> FileResult:
         if len(item.content) > MAX_FILE_BYTES:
             return FileResult(item.filename, FileOutcome.REJECTED, detail="larger than 100 MB")
-        keys = identifiers_in_name(item.filename)
-        matches = {entry for key in keys for entry in index.get(key, [])}
-        if not matches:
-            # Only opened when the name says nothing useful: reading every PDF of a
-            # large batch is the slow part, and a name match is the stronger signal.
-            keys = [*keys, *(k for k in _first_page_identifiers(item.content) if k not in keys)]
+        if item.dois:
+            # The fetcher's record says which paper this is; reading the file for
+            # an identifier could only find a weaker answer to the same question.
+            keys = _keys(IdentifierScheme.DOI, item.dois)
             matches = {entry for key in keys for entry in index.get(key, [])}
+        else:
+            keys = identifiers_in_name(item.filename)
+            matches = {entry for key in keys for entry in index.get(key, [])}
+            if not matches:
+                # Only opened when the name says nothing useful: reading every PDF of
+                # a large batch is the slow part, and a name match is the stronger
+                # signal.
+                keys = [
+                    *keys,
+                    *(k for k in _first_page_identifiers(item.content) if k not in keys),
+                ]
+                matches = {entry for key in keys for entry in index.get(key, [])}
         if not matches:
+            status = next((settled[key] for key in keys if key in settled), None)
             return FileResult(
                 item.filename,
                 FileOutcome.UNMATCHED,
                 identifiers=keys,
                 detail=(
-                    "no waiting acquisition has these identifiers"
+                    f"its acquisition is {status}, not waiting for a file"
+                    if status
+                    else "no waiting acquisition has these identifiers"
                     if keys
                     else "no DOI, PMID or PMCID in the file name or first page"
                 ),
@@ -311,6 +354,8 @@ class BulkImportService:
                 access_basis=access_basis,
                 attestation=attestation,
                 declared_media_type=item.media_type or "application/pdf",
+                licence_expression=item.licence_expression,
+                source=item.source,
             )
         except LabAssistantError as exc:
             return FileResult(
