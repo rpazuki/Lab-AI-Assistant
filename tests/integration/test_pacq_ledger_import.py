@@ -29,6 +29,7 @@ from lab_assistant.adapters.pacq_ledger import (
     read_ledger,
 )
 from lab_assistant.application.bulk_import import BulkFile, BulkImportService, FileOutcome
+from lab_assistant.contracts.parsing import ELSEVIER_ARTICLE_XML
 from lab_assistant.contracts.policy import PolicyAction
 from tests.integration.test_bulk_import import _pdf, seeded  # noqa: F401
 
@@ -264,10 +265,22 @@ class TestTheFilesOffered:
         assert refused.outcome == "rejected"
         assert "checksum" in refused.detail
 
-    def test_a_rendering_is_offered_once_its_xml_is_confirmed(self, pacq: Pacq) -> None:
+    def test_elseviers_own_xml_is_offered_before_pacqs_rendering_of_it(self, pacq: Pacq) -> None:
+        """Its parser keeps the paper's sections; the typesetting adds nothing to read."""
         xml = b"<full-text-retrieval-response><coredata/></full-text-retrieval-response>"
         stored = pacq.hold("typeset", "10.1016/j.typeset", xml, suffix=".xml", flags="xml")
-        rendering = _pdf(first_page="Typeset from XML. https://doi.org/10.1016/j.typeset")
+        stored.with_suffix(".pdf").write_bytes(_pdf(first_page="Typeset from XML."))
+        offered = _only(list(bulk_files(read_ledger(pacq.ledger))))
+        assert isinstance(offered, BulkFile)
+        assert offered.content == xml and offered.filename == "typeset.xml"
+        assert offered.media_type == ELSEVIER_ARTICLE_XML
+        assert offered.source is not None and offered.source["form"] == "publisher_xml"
+
+    def test_a_rendering_stands_in_for_xml_not_read_here(self, pacq: Pacq) -> None:
+        """A browser's view of a file, saved in its place: pacq typeset it all the same."""
+        xml = b"<html><body>&lt;component&gt;</body></html>"
+        stored = pacq.hold("typeset", "10.1111/j.typeset", xml, suffix=".xml", flags="xml")
+        rendering = _pdf(first_page="Typeset from XML. https://doi.org/10.1111/j.typeset")
         stored.with_suffix(".pdf").write_bytes(rendering)
         offered = _only(list(bulk_files(read_ledger(pacq.ledger))))
         assert isinstance(offered, BulkFile)

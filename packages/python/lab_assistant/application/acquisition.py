@@ -37,6 +37,7 @@ from lab_assistant.contracts.errors import (
     PolicyDenied,
 )
 from lab_assistant.contracts.events import ActorType, AuditAction
+from lab_assistant.contracts.parsing import ELSEVIER_ARTICLE_XML
 from lab_assistant.contracts.policy import PolicyAction
 from lab_assistant.contracts.stage import (
     StageCommand,
@@ -79,7 +80,9 @@ __all__ = [
 #: ``acquisition/3`` paces each publisher site. Answers the unpaced fetcher got
 #: (rate limits, bot walls read as sign-in pages) do not count as answered, so the
 #: next press of Fetch included papers asks those sites again, slowly.
-IMPLEMENTATION_VERSION = "acquisition/3"
+#: ``acquisition/4`` adds Elsevier's article API, obeys robots.txt and caps each
+#: site per hour: what the earlier fetcher could not get, this one may.
+IMPLEMENTATION_VERSION = "acquisition/4"
 
 #: Media types a parser profile exists for. Anything else is invalid content,
 #: not a "we'll try anyway".
@@ -87,6 +90,7 @@ PERMITTED_MEDIA_TYPES: frozenset[str] = frozenset(
     {
         "application/pdf",
         "application/xml",
+        ELSEVIER_ARTICLE_XML,
         "text/xml",
         "text/plain",
         "text/csv",
@@ -97,6 +101,9 @@ PERMITTED_MEDIA_TYPES: frozenset[str] = frozenset(
         "application/json",
     }
 )
+
+#: The root element of Elsevier's article API response, after any XML declaration.
+_ELSEVIER_ROOT = re.compile(rb"^\s*(?:<\?xml[^>]*\?>\s*)?<full-text-retrieval-response[\s>]")
 
 _MAGIC = (
     (b"%PDF-", "application/pdf"),
@@ -114,6 +121,9 @@ def detect_media_type(content: bytes, *, declared: str | None = None) -> str:
     mismatch between them is itself worth recording.
     """
     head = content[:512]
+    if _ELSEVIER_ROOT.search(content[:4096]):
+        # XML, but Elsevier's own format and not JATS: it has its own parser.
+        return ELSEVIER_ARTICLE_XML
     for signature, media_type in _MAGIC:
         if head.startswith(signature):
             if (
@@ -998,6 +1008,7 @@ class AcquisitionHandler:
         # fetched file was judged "licence unknown" and every open-access link
         # was missing.
         licence = _first_value(assertions, "licence")
+        publisher = _first_value(assertions, "publisher")
         locations = _full_text_locations(assertions)
         strong = tuple(
             Identifier(scheme=i.scheme, value=i.value_normalized)
@@ -1054,6 +1065,7 @@ class AcquisitionHandler:
                         ),
                         request_identity=context.settings.connector_request_identity,
                         target_url=locations.url,
+                        publisher=publisher if isinstance(publisher, str) else None,
                     )
                     api_host = _hostname(getattr(connector, "base_url", None))
                     try:
@@ -1085,6 +1097,11 @@ class AcquisitionHandler:
                             # Not asked: the site is busy or resting. No attempt is
                             # recorded, and the paper comes back once it may be.
                             deferred_waits.append(int(exc.context.get("retry_after_seconds") or 60))
+                            continue
+                        if exc.context.get("not_served"):
+                            # A publisher's own API, for another publisher's paper: it
+                            # said so without a request, and that is no attempt.
+                            attempt_number -= 1
                             continue
                         attempt = attempt.model_copy(
                             update={

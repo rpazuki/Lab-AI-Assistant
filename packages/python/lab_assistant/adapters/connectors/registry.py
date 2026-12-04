@@ -18,6 +18,7 @@ Two rules:
 from __future__ import annotations
 
 from lab_assistant.adapters.connectors.base import ConnectorRegistryImpl
+from lab_assistant.adapters.connectors.elsevier import ElsevierArticleConnector
 from lab_assistant.adapters.connectors.scholarly import (
     CrossrefConnector,
     DataCiteConnector,
@@ -40,7 +41,14 @@ LIVE_CONNECTOR_IDS: tuple[str, ...] = (
     "openalex",
     "datacite",
     "unpaywall",
+    "elsevier",
 )
+
+#: Why a live connector is absent from a built registry.
+_ABSENT_BECAUSE = {
+    "unpaywall": "no LAB_CONNECTOR_CONTACT configured",
+    "elsevier": "no LAB_ELSEVIER_API_KEY configured",
+}
 
 
 def live_connector_registry(
@@ -82,6 +90,13 @@ def live_connector_registry(
     if contact:
         connectors["unpaywall"] = UnpaywallResolver(request_identity=identity, contact=contact)
 
+    # Elsevier's article API serves its open-access full text only with a key
+    # registered for this installation.
+    if settings.elsevier_api_key:
+        connectors["elsevier"] = ElsevierArticleConnector(
+            request_identity=identity, contact=contact, api_key=settings.elsevier_api_key
+        )
+
     if extra_connectors:
         connectors.update(extra_connectors)
     return ConnectorRegistryImpl(connectors=connectors)
@@ -117,6 +132,10 @@ def registry_summary(registry: ConnectorRegistryImpl) -> list[dict[str, object]]
     missing = [
         connector_id for connector_id in LIVE_CONNECTOR_IDS if connector_id not in registered
     ]
-    if missing:
-        summary.append({"absent": missing, "reason": "no LAB_CONNECTOR_CONTACT configured"})
+    reasons: dict[str, list[str]] = {}
+    for connector_id in missing:
+        reason = _ABSENT_BECAUSE.get(connector_id, "not configured")
+        reasons.setdefault(reason, []).append(connector_id)
+    for reason, absent in reasons.items():
+        summary.append({"absent": absent, "reason": reason})
     return summary

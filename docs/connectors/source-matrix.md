@@ -1,7 +1,8 @@
 Status: active
 Owner: platform
-Last verified: 2026-08-12
-Source of truth: `packages/python/lab_assistant/adapters/connectors/scholarly.py`
+Last verified: 2026-12-03
+Source of truth: `packages/python/lab_assistant/adapters/connectors/scholarly.py`,
+`packages/python/lab_assistant/adapters/connectors/elsevier.py`
 
 # Source matrix
 
@@ -16,6 +17,7 @@ than restating a number that will silently go stale.
 | `openalex` | discover, resolve, delta | OpenAlex id, DOI, PMID | metadata, OA location | [OpenAlex](https://docs.openalex.org/) |
 | `datacite` | discover, resolve | DataCite DOI | dataset metadata | [DataCite REST](https://support.datacite.org/docs/api) |
 | `unpaywall` | resolve | DOI → OA location | OA route evidence | [Unpaywall](https://unpaywall.org/products/api) |
+| `elsevier` | acquire | DOI (Elsevier's papers only) | OA full text (Elsevier XML), with a key | [Elsevier TDM](https://dev.elsevier.com/tecdoc_text_mining.html), [ADR-0030](../architecture/adr/0030-elsevier-article-api.md) |
 | `internal_upload` | acquire | content digest | assisted upload | workspace policy |
 
 ## Why these

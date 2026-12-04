@@ -7,7 +7,11 @@ import { Alert, Button, Field, Input } from "@/components/ui/primitives";
 import { getParseQuality, setParseLimits } from "@/lib/api";
 import type { ParseQuality as ParseQualityView } from "@/types";
 
-const FORMATS: Record<string, string> = { "application/pdf": "PDF", "application/xml": "XML (JATS)" };
+const FORMATS: Record<string, string> = {
+  "application/pdf": "PDF",
+  "application/xml": "XML (JATS)",
+  "application/vnd.elsevier.article+xml": "XML (Elsevier)",
+};
 
 const percent = (ratio: number) => `${Math.round(ratio * 1000) / 10}%`;
 

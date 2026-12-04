@@ -18,8 +18,10 @@ what the fetcher wrote on it.
 
 **A full-text XML file comes with a PDF typeset from it.** pacq fetched some papers
 as the publisher's XML (Elsevier's article API) and typeset each as a PDF beside
-it. Such a row's checksum is the XML's. Until a parser reads that XML, the typeset
-PDF is what is imported, and its provenance says it is a rendering.
+it. Such a row's checksum is the XML's. Elsevier's XML is imported as it is: its
+own parser keeps the paper's sections, which pacq's typesetting does not improve
+on. Other XML is not read here, so the typeset PDF stands in for it, and its
+provenance says it is a rendering.
 
 **Only the classes asked for are read.** Nothing in ``licensed`` is imported
 until a steward has decided what licensed papers may be used for.
@@ -31,14 +33,16 @@ its record.
 from __future__ import annotations
 
 import hashlib
-import re
 import sqlite3
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from lab_assistant.application.acquisition import detect_media_type
 from lab_assistant.application.bulk_import import BulkFile
+from lab_assistant.contracts.parsing import ELSEVIER_ARTICLE_XML
+from lab_assistant.policy.rights import short_licence
 
 __all__ = [
     "IMPORTED_CLASSES",
@@ -62,11 +66,6 @@ SELECT r.work_id, r.doi, f.path, f.sha256, f.bytes, f.access_class,
 FROM files AS f JOIN records AS r ON r.work_id = f.work_id
 ORDER BY f.path
 """
-
-_CC_URL = re.compile(
-    r"creativecommons\.org/(licenses|publicdomain)/([a-z-]+)(?:/(\d+(?:\.\d+)*))?",
-    re.IGNORECASE,
-)
 
 
 class NotALedger(Exception):
@@ -201,30 +200,16 @@ def licence_expression(value: str | None) -> str | None:
     """A recorded licence as the rights rules compare it.
 
     Most of pacq's values are already short names (``cc-by``, ``cc-by-nc-nd``,
-    ``public-domain``). A Creative Commons URL is read as its short name, so a
-    paper under ``https://creativecommons.org/licenses/by/4.0/`` meets the open
-    licence rule rather than being read as an unknown licence. Anything else is
-    kept as written: it is the truth, and no open-licence rule matches it.
+    ``public-domain``); a Creative Commons URL is read as its short name.
     """
-    text = (value or "").strip()
-    if not text:
-        return None
-    match = _CC_URL.search(text)
-    if match is None:
-        return text
-    family, name, version = match.group(1).lower(), match.group(2).lower(), match.group(3)
-    if family == "publicdomain":
-        if name == "zero":
-            return f"cc0-{version}" if version else "cc0"
-        return "public-domain"
-    return f"cc-{name}-{version}" if version else f"cc-{name}"
+    return short_licence(value)
 
 
-def _provenance(entry: LedgerFile) -> dict[str, Any]:
+def _provenance(entry: LedgerFile, form: str) -> dict[str, Any]:
     return {
         "tool": "pacq",
         "ledger_work_id": entry.work_id,
-        "form": "typeset_from_xml" if entry.rendering else "as_published",
+        "form": form,
         "route": entry.strategy,
         "source_url": entry.source_url,
         "retrieved_at": entry.retrieved_at,
@@ -236,21 +221,53 @@ def _provenance(entry: LedgerFile) -> dict[str, Any]:
     }
 
 
-def _content(entry: LedgerFile, pdf: Path) -> bytes | str:
-    """The bytes to import, or why the file on disk is not what was recorded."""
-    if entry.rendering:
-        # The rendering has no checksum of its own; the XML it was typeset from
-        # does, and a rendering beside the wrong XML is the wrong paper.
-        xml = entry.stored.with_suffix(".xml").read_bytes()
+def _offer(entry: LedgerFile) -> BulkFile | Refusal:
+    """What to import for one entry, or why nothing is.
+
+    The publisher's own file first: Elsevier's XML is read by its own parser, which
+    keeps the paper's sections, so it is preferred to the PDF pacq typeset from it.
+    Other XML (a browser's view of a file, saved in its place) is not parsed, and
+    the rendering beside it stands in.
+    """
+
+    def offered(form: str, path: Path, content: bytes, media_type: str) -> BulkFile:
+        return BulkFile(
+            filename=path.name,
+            content=content,
+            media_type=media_type,
+            dois=(entry.doi,) if entry.doi else (),
+            licence_expression=licence_expression(entry.licence),
+            source=_provenance(entry, form),
+        )
+
+    xml_path = entry.stored.with_suffix(".xml")
+    if xml_path.is_file():
+        # The row's checksum is the XML's; a rendering beside the wrong XML is the
+        # wrong paper.
+        xml = xml_path.read_bytes()
         if hashlib.sha256(xml).hexdigest() != entry.sha256:
-            return "the XML beside this rendering is not the one the ledger recorded"
-        return pdf.read_bytes()
-    body = pdf.read_bytes()
+            return Refusal("rejected", xml_path.name, "the XML is not the one the ledger recorded")
+        if detect_media_type(xml) == ELSEVIER_ARTICLE_XML:
+            return offered("publisher_xml", xml_path, xml, ELSEVIER_ARTICLE_XML)
+        if entry.pdf is None:
+            return Refusal(
+                "skipped",
+                xml_path.name,
+                "the XML is not a format read here, and nothing was typeset from it",
+            )
+        return offered("typeset_from_xml", entry.pdf, entry.pdf.read_bytes(), "application/pdf")
+    if entry.pdf is None:  # pragma: no cover - a PDF row's own file is its PDF
+        return Refusal("rejected", entry.stored.name, "the ledger names no file to import")
+    body = entry.pdf.read_bytes()
     original = body[: entry.byte_length]
     if len(body) < entry.byte_length or hashlib.sha256(original).hexdigest() != entry.sha256:
-        return "the file is not the one the ledger recorded: its checksum differs"
+        return Refusal(
+            "rejected",
+            entry.pdf.name,
+            "the file is not the one the ledger recorded: its checksum differs",
+        )
     # What the publisher sent, without anything pacq appended to it since.
-    return original
+    return offered("as_published", entry.pdf, original, "application/pdf")
 
 
 def bulk_files(entries: Iterable[LedgerFile]) -> Iterator[BulkFile | Refusal]:
@@ -263,27 +280,8 @@ def bulk_files(entries: Iterable[LedgerFile]) -> Iterator[BulkFile | Refusal]:
         if not entry.stored.is_file():
             yield Refusal("rejected", entry.stored.name, "the ledger names a file that is gone")
             continue
-        if entry.pdf is None:
-            yield Refusal(
-                "skipped",
-                entry.stored.name,
-                "only the publisher's XML is held, and nothing here parses it yet",
-            )
-            continue
         try:
-            content = _content(entry, entry.pdf)
+            yield _offer(entry)
         except OSError as exc:
             # One unreadable file is reported and the rest go on.
-            yield Refusal("rejected", entry.pdf.name, f"cannot be read: {exc.strerror}")
-            continue
-        if isinstance(content, str):
-            yield Refusal("rejected", entry.pdf.name, content)
-            continue
-        yield BulkFile(
-            filename=entry.pdf.name,
-            content=content,
-            media_type="application/pdf",
-            dois=(entry.doi,) if entry.doi else (),
-            licence_expression=licence_expression(entry.licence),
-            source=_provenance(entry),
-        )
+            yield Refusal("rejected", entry.stored.name, f"cannot be read: {exc.strerror}")

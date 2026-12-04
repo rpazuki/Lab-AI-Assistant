@@ -83,6 +83,15 @@ same gate, and a path the file disallows is never requested: `robots_blocked`,
 permanent. Rules are cached per site for a day in each worker. See
 [assets and rights](../data-contracts/assets-and-rights.md#the-acquisition-ladder).
 
+**Elsevier's article API** (`elsevier`, [ADR-0030](../architecture/adr/0030-elsevier-article-api.md))
+is registered only with `LAB_ELSEVIER_API_KEY`, a key registered at dev.elsevier.com for
+this installation. It asks only about Elsevier's papers (the publisher discovery recorded,
+or a DOI prefix Elsevier serves) and declines every other paper without a request, which
+is not recorded as an attempt. It goes through the site gate at one request every six
+seconds and 400 an hour. A response Elsevier's own record does not mark open access is
+refused (`entitlement_required`) however the network was entitled to it, and the XML it
+keeps is parsed in its own format, with the paper's own section names.
+
 ## What a deployment actually has
 
 `live_connector_registry(settings)` builds the registry for the API, the workers, and

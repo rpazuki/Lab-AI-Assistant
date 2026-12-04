@@ -265,6 +265,9 @@ class AcquisitionRequest(BaseModel):
     preferred_formats: tuple[str, ...] = ("application/xml", "application/pdf")
     max_bytes: int = 64 * 1024 * 1024
     request_identity: str = "lab-ai-assistant (contact configured per deployment)"
+    #: The publisher discovery recorded, so a publisher's own API can tell its
+    #: papers from others without asking for each one.
+    publisher: str | None = None
 
 
 class RawAcquisition(BaseModel):

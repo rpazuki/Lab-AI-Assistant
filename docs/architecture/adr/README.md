@@ -1,6 +1,6 @@
 Status: active
 Owner: technical owner
-Last verified: 2026-08-12
+Last verified: 2026-12-03
 Source of truth: the ADR files in this directory
 
 # Architecture decision records
@@ -46,3 +46,4 @@ names its successor.
 | [0027](0027-publisher-handover.md) | The right to publish moves by a drained, fenced, operator-run handover (proposed) |
 | [0028](0028-archive-retention.md) | Archive deletion is reachability-based, planned, reviewed and re-verified (proposed) |
 | [0029](0029-reader-import.md) | A reader imports additively, under the producer's ids, and activates by alias (proposed) |
+| [0030](0030-elsevier-article-api.md) | Elsevier's open-access papers come from its article API, as XML read in its own format (proposed) |

@@ -23,6 +23,8 @@ __all__ = [
     "RightsPolicyRule",
     "RightsRequest",
     "RightsVerdict",
+    "licence_key",
+    "short_licence",
 ]
 
 
@@ -59,6 +61,36 @@ def licence_key(licence: str | None) -> str:
     through this, so a deny rule (``all-rights-reserved``) matches its spellings too.
     """
     return re.sub(r"[\s_]+", "-", (licence or "").strip().lower())
+
+
+_CC_URL = re.compile(
+    r"creativecommons\.org/(licenses|publicdomain)/([a-z-]+)(?:/(\d+(?:\.\d+)*))?",
+    re.IGNORECASE,
+)
+
+
+def short_licence(value: str | None) -> str | None:
+    """A licence as written by a source, in the short form the rules compare.
+
+    Publishers and Crossref give a Creative Commons licence as its URL; the rules
+    match short names (``cc-by``). Read as written, a paper under
+    ``https://creativecommons.org/licenses/by/4.0/`` met no open-licence rule and
+    was treated as unlicensed. A URL is read as its short name (``cc-by-4.0``,
+    ``cc0-1.0``, ``public-domain``); anything else is kept as written, because it
+    is what the source said and no open-licence rule matches it.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    match = _CC_URL.search(text)
+    if match is None:
+        return text
+    family, name, version = match.group(1).lower(), match.group(2).lower(), match.group(3)
+    if family == "publicdomain":
+        if name == "zero":
+            return f"cc0-{version}" if version else "cc0"
+        return "public-domain"
+    return f"cc-{name}-{version}" if version else f"cc-{name}"
 
 
 class RightsPolicyRule(BaseModel):

@@ -28,7 +28,7 @@ from uuid import UUID
 from lab_assistant.application.context import ActorContext, ServiceContext
 from lab_assistant.contracts.errors import ValidationFailure
 from lab_assistant.contracts.events import ActorType, AuditAction
-from lab_assistant.contracts.parsing import ParserProfile
+from lab_assistant.contracts.parsing import ELSEVIER_ARTICLE_XML, ParserProfile
 from lab_assistant.contracts.stage import StageName
 from lab_assistant.domain.renditions import rendition_quality_blockers
 from lab_assistant.domain.scope import ApprovalState, ConfigKind, ConfigVersion
@@ -41,7 +41,7 @@ LIMITS_ID = "parse-quality-limits"
 
 #: The formats a person reads as a document; tables and workbooks are not judged
 #: by duplicated paragraphs or a reference list.
-DOCUMENT_TYPES = ("application/pdf", "application/xml")
+DOCUMENT_TYPES = ("application/pdf", "application/xml", ELSEVIER_ARTICLE_XML)
 
 
 @dataclass(frozen=True, slots=True)

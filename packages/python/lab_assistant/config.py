@@ -70,6 +70,7 @@ _SECRET_KEYS = frozenset(
         "object_store_session_token",
         "ncbi_api_key",
         "openalex_api_key",
+        "elsevier_api_key",
         "unpaywall_email",
         "smtp_password",
     }
@@ -303,6 +304,11 @@ class Settings(BaseSettings):
     # OpenAlex answers the first page of a search without a key and refuses to page
     # further; a run of more than one page needs one (free, openalex.org/settings/api).
     openalex_api_key: str | None = None
+    # Elsevier's article API serves the full text of its open-access articles as XML.
+    # The key is registered at dev.elsevier.com for this installation, not a person's
+    # own: Elsevier's terms tie a key to its registered use. Without one, the
+    # connector is absent and Elsevier papers come from open PDF links, if any.
+    elsevier_api_key: str | None = None
     live_source_tests_enabled: bool = False
     # Fetching full text from publisher sites. Each site gets its own budget, so a
     # publisher with thousands of papers is asked slowly while others are fetched

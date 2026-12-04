@@ -18,6 +18,7 @@ from typing import Any, Protocol, runtime_checkable
 from pydantic import BaseModel, Field
 
 __all__ = [
+    "ELSEVIER_ARTICLE_XML",
     "DocumentParser",
     "NodeKind",
     "ParseQualityMetrics",
@@ -28,6 +29,12 @@ __all__ = [
     "SourceCoordinates",
     "TableCell",
 ]
+
+#: Elsevier's full-text XML, as its article API serves it. It is XML, but not JATS:
+#: its own elements (``ce:section``, ``ce:para``, CALS tables) need their own parser,
+#: and parsers are chosen by media type. So it gets one of its own when detected.
+#: The label is this application's: Elsevier serves it as ``text/xml``.
+ELSEVIER_ARTICLE_XML = "application/vnd.elsevier.article+xml"
 
 
 class NodeKind(StrEnum):

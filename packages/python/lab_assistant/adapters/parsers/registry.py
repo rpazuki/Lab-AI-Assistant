@@ -23,9 +23,10 @@ from lab_assistant.adapters.parsers.documents import (
     PlainTextParser,
     XlsxParser,
 )
+from lab_assistant.adapters.parsers.elsevier import ElsevierParser
 from lab_assistant.adapters.parsers.jats import JatsParser
 from lab_assistant.application.registries import UnknownParser
-from lab_assistant.contracts.parsing import DocumentParser, ParserProfile
+from lab_assistant.contracts.parsing import ELSEVIER_ARTICLE_XML, DocumentParser, ParserProfile
 from lab_assistant.domain.normalisation import SPAN_NORMALISATION_VERSION
 
 __all__ = ["DEFAULT_PROFILES", "ParserRegistryImpl", "default_parser_registry"]
@@ -56,6 +57,17 @@ DEFAULT_PROFILES: dict[str, ParserProfile] = {
         "jats-etree",
         "1.0.0",
         frozenset({"application/xml", "text/xml"}),
+        min_page_coverage=0.0,  # XML has no pages
+        max_duplicate_paragraph_ratio=0.02,
+        require_reference_separation=True,
+        min_characters=200,
+    ),
+    # Elsevier's own XML: as structured as JATS, held to the same thresholds.
+    ELSEVIER_ARTICLE_XML: _profile(
+        "elsevier-default",
+        "elsevier-etree",
+        "1.0.0",
+        frozenset({ELSEVIER_ARTICLE_XML}),
         min_page_coverage=0.0,  # XML has no pages
         max_duplicate_paragraph_ratio=0.02,
         require_reference_separation=True,
@@ -161,6 +173,7 @@ def default_parser_registry(*, ocr_engine: object | None = None) -> ParserRegist
     return ParserRegistryImpl(
         parsers=[
             JatsParser(),
+            ElsevierParser(),
             PdfParser(ocr_engine=ocr_engine),
             XlsxParser(),
             DocxParser(),

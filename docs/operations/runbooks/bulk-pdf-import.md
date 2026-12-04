@@ -51,9 +51,10 @@ lab acquisition import-ledger /path/to/pacq/state/ledger.sqlite --workspace rlal
   checked and imported without the appendix, so the identity check reads what the
   publisher sent and not pacq's claim about it. A file whose checksum no longer matches
   is `rejected`.
-* A paper pacq fetched as XML is imported as the PDF pacq typeset from it, once the XML
-  beside it matches the ledger; its provenance says `typeset_from_xml`. XML with no PDF
-  beside it is `skipped` until a parser for that XML exists.
+* A paper pacq fetched as Elsevier's XML is imported as that XML (`publisher_xml`), once
+  it matches the ledger: it has its own parser, which keeps the paper's sections. Other
+  XML is imported as the PDF pacq typeset from it (`typeset_from_xml`), or `skipped` when
+  there is none. Papers already imported as typeset PDFs stay as they are.
 * The licence pacq recorded goes into the rights decision, so a Creative Commons paper
   meets the open-licence rule. Where, how and when the file was fetched is kept on the
   asset as `metadata.source`.
