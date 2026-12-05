@@ -1,6 +1,6 @@
 Status: active
 Owner: steward + operator
-Last verified: 2026-12-03
+Last verified: 2026-12-04
 Source of truth: `packages/python/lab_assistant/application/bulk_import.py`,
 `packages/python/lab_assistant/adapters/pacq_ledger.py`
 
@@ -30,6 +30,13 @@ colleague's folder — rather than one at a time.
 
 Both use the same service, and every import is an assisted upload in every respect:
 rights decision, integrity and malware checks, identity check, then a parse task.
+
+**A licensed copy is archived, not parsed**
+([ADR-0031](../../architecture/adr/0031-licensed-copies-archived.md)). An access basis
+naming a subscription or licence (the default, `institutional_subscription_copy`) keeps
+the file and its rights decision, and nothing reads it: it is not searched and reaches
+no model. Its plan becomes `archived`. For an open-access copy give
+`--access-basis open_access_copy` (or that value in the browser form).
 
 ## From pacq's ledger
 
@@ -73,6 +80,7 @@ is full of other papers' DOIs.
 | Outcome | Meaning | What to do |
 |---|---|---|
 | `imported` | matched and accepted; parsing is queued | nothing |
+| `archived` | matched and kept as a licensed copy; not parsed | nothing; an open-access copy needs `open_access_copy` |
 | `blocked` | accepted, but the malware scan did not pass | see [Malware detected](malware-detected.md) |
 | `unmatched` | no waiting acquisition has its identifiers; the detail says if its paper is already acquired | rename the file to its DOI, or assign it by hand in the browser |
 | `skipped` | (ledger import only) nothing importable yet, such as XML with no PDF | nothing until a parser for it exists |

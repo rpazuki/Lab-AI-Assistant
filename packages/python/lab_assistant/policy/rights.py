@@ -19,10 +19,13 @@ from lab_assistant.domain.assets import AcquisitionRoute
 from lab_assistant.domain.states import RightsState
 
 __all__ = [
+    "ARCHIVE_ONLY_DENIED",
+    "LICENSED_ACCESS_TERMS",
     "RightsPolicy",
     "RightsPolicyRule",
     "RightsRequest",
     "RightsVerdict",
+    "is_licensed_access",
     "licence_key",
     "short_licence",
 ]
@@ -93,6 +96,40 @@ def short_licence(value: str | None) -> str | None:
     return f"cc-{name}-{version}" if version else f"cc-{name}"
 
 
+#: Words in an access basis that say a copy came under a subscription or licence
+#: rather than openly: ``institutional_subscription_copy`` (the upload form's
+#: default), ``elsevier_article_api_subscription``.
+LICENSED_ACCESS_TERMS = ("subscription", "licensed", "entitled", "entitlement")
+
+#: Everything done with a licensed copy except keeping it. Nothing that reads its
+#: text runs: it is not parsed, so it has no chunks, embeddings or index entries,
+#: and no passage of it can reach a model, a reader or an export.
+ARCHIVE_ONLY_DENIED = frozenset(
+    {
+        PolicyAction.PROCESS_LOCAL,
+        PolicyAction.VIEW_CONTENT,
+        PolicyAction.DISPLAY_EXCERPT,
+        PolicyAction.DISPLAY_FULL_CONTENT,
+        PolicyAction.SEND_TO_EXTERNAL_MODEL,
+        PolicyAction.CREATE_EMBEDDINGS_LOCAL,
+        PolicyAction.CREATE_EMBEDDINGS_EXTERNAL,
+        PolicyAction.INDEX,
+        PolicyAction.EXPORT_EVIDENCE,
+        PolicyAction.EXPORT_CONTENT,
+        PolicyAction.REPLICATE_CONTENT,
+    }
+)
+
+
+def _words(text: str | None) -> frozenset[str]:
+    return frozenset(re.findall(r"[a-z0-9]+", (text or "").lower()))
+
+
+def is_licensed_access(access_basis: str | None) -> bool:
+    """Whether an access basis says the copy came under a subscription or licence."""
+    return bool(_words(access_basis) & set(LICENSED_ACCESS_TERMS))
+
+
 class RightsPolicyRule(BaseModel):
     """One institution-approved rule. Ordered; first match wins per action."""
 
@@ -102,6 +139,8 @@ class RightsPolicyRule(BaseModel):
     description: str
     #: Match conditions. ``None`` means "any".
     licence_prefixes: tuple[str, ...] = ()
+    #: Whole words, any of which the access basis must contain.
+    access_basis_terms: tuple[str, ...] = ()
     routes: tuple[AcquisitionRoute, ...] = ()
     content_kinds: tuple[str, ...] = ()
     sensitivities: tuple[str, ...] = ()
@@ -116,6 +155,10 @@ class RightsPolicyRule(BaseModel):
             licence = licence_key(request.licence_expression)
             if not any(licence.startswith(licence_key(p)) for p in self.licence_prefixes):
                 return False
+        if self.access_basis_terms and not (
+            _words(request.access_basis) & set(self.access_basis_terms)
+        ):
+            return False
         if self.routes and request.route not in self.routes:
             return False
         if self.content_kinds and request.content_kind not in self.content_kinds:
@@ -246,14 +289,29 @@ class RightsPolicy(BaseModel):
 def default_open_access_policy(
     *,
     policy_id: str = "default-oa",
-    version: str = "1.0.0",
+    version: str = "1.1.0",
     replicate_open_content: bool = False,
+    archive_licensed_content: bool = False,
 ) -> RightsPolicy:
     """A conservative starter policy: open licences only, no external transfer.
 
     Deployments replace this with an institution-approved policy version. It is
     deliberately restrictive so that an unconfigured deployment cannot transfer
     entitled content anywhere.
+
+    **A licensed copy is archived, never used** (``licensed-archive-only``, the
+    first rule): one whose access basis names a subscription or licence is kept
+    and retained, and nothing else. It is not parsed, indexed or embedded, so it
+    never reaches Ask, a model, a reader or an export, whatever a later rule
+    allows. Ask cannot yet tell a local search from one an external model
+    answers, so licensed text stays out of both until it can.
+
+    ``archive_licensed_content`` lets the fetcher keep such copies itself: a
+    publisher's API that serves a subscribed article to this network
+    (``licensed-tdm-archive``, route ``licensed_tdm``). Off unless the data
+    steward turns it on (``LAB_RIGHTS_ARCHIVE_LICENSED_CONTENT``). A person's
+    upload under a subscription needs no switch: it was always kept, and is now
+    kept only.
 
     ``replicate_open_content`` lets open-licence content be copied to the shared
     archive and its readers (`replicate_content`). Off unless the data steward
@@ -296,10 +354,45 @@ def default_open_access_policy(
     )
     if replicate_open_content:
         open_content = open_content | {PolicyAction.REPLICATE_CONTENT}
+    archive_only = (
+        RightsPolicyRule(
+            rule_id="licensed-archive-only",
+            description=(
+                "A copy obtained under a subscription or licence is archived: kept, "
+                "and not parsed, indexed, searched or sent to a model"
+            ),
+            access_basis_terms=LICENSED_ACCESS_TERMS,
+            effect=Effect.DENY,
+            actions=ARCHIVE_ONLY_DENIED,
+            restrictions=("archive only: not parsed, indexed or sent to a model",),
+        ),
+    )
+    if archive_licensed_content:
+        archive_only += (
+            RightsPolicyRule(
+                rule_id="licensed-tdm-archive",
+                description=(
+                    "A subscribed article a publisher's API serves to this network "
+                    "is kept in the archive"
+                ),
+                routes=(AcquisitionRoute.LICENSED_TDM,),
+                effect=Effect.ALLOW,
+                actions=frozenset(
+                    {
+                        PolicyAction.STORE_METADATA,
+                        PolicyAction.VIEW_METADATA,
+                        PolicyAction.STORE_CONTENT,
+                        PolicyAction.RETAIN,
+                    }
+                ),
+                restrictions=("archive only: not parsed, indexed or sent to a model",),
+            ),
+        )
     return RightsPolicy(
         policy_id=policy_id,
         semantic_version=version,
         rules=(
+            *archive_only,
             RightsPolicyRule(
                 rule_id="cc-open",
                 description="Creative Commons and public-domain licences permit local processing",

@@ -752,7 +752,13 @@ export async function assistedUpload(
     attestation: string;
     file: File;
   },
-): Promise<{ asset_id: string; identity_verified: boolean; malware_scan_status: string }> {
+): Promise<{
+  asset_id: string;
+  identity_verified: boolean;
+  malware_scan_status: string;
+  /** A licensed copy: kept, and not parsed, searched or sent to a model. */
+  archived?: boolean;
+}> {
   const body = new FormData();
   body.set("manifestation_id", form.manifestationId);
   body.set("access_basis", form.accessBasis);
@@ -776,13 +782,22 @@ export async function assistedUpload(
     asset_id: string;
     identity_verified: boolean;
     malware_scan_status: string;
+    archived?: boolean;
   };
 }
 
 /** One file's fate in a bulk import. */
 export interface BulkImportItem {
   filename: string;
-  outcome: "imported" | "blocked" | "unmatched" | "ambiguous" | "rejected" | "matched" | "failed";
+  outcome:
+    | "imported"
+    | "archived"
+    | "blocked"
+    | "unmatched"
+    | "ambiguous"
+    | "rejected"
+    | "matched"
+    | "failed";
   identifiers: string[];
   plan_id: string | null;
   work_id: string | null;

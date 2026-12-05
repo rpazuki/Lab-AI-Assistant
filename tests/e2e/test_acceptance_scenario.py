@@ -413,8 +413,10 @@ async def test_full_lifecycle_acceptance_scenario() -> None:
         manifestation_id=assisted_plan.manifestation_ids[0],
         content=restricted_jats,
         filename="/Users/someone/private/screen.xml",
-        access_basis="institutional_subscription_copy",
-        attestation="I obtained this copy through the library subscription.",
+        # An author's copy, shared with the lab: a subscription copy would be
+        # archived and never parsed (ADR-0031), and this one is read by its group.
+        access_basis="author_shared_copy",
+        attestation="The corresponding author sent this copy for the lab's use.",
         declared_media_type="application/xml",
     )
     assert upload.identity_verified

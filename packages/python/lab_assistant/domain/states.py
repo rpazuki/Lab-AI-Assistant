@@ -58,6 +58,8 @@ class AcquisitionState(StrEnum):
     ACQUIRED = "acquired"
     #: Only the abstract stands in for it (the abstract fallback), until an upload.
     PARTIAL = "partial"
+    #: A licensed copy is kept and not used: never parsed, indexed or sent on.
+    ARCHIVED = "archived"
     ASSISTED = "assisted"
     UNAVAILABLE = "unavailable"
     FAILED = "failed"

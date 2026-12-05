@@ -2367,16 +2367,18 @@ async def assisted_upload(
         attestation=attestation,
         declared_media_type=upload.content_type,
     )
-    from lab_assistant.domain.assets import MalwareScanStatus
+    from lab_assistant.domain.assets import MalwareScanStatus, is_archive_only
 
     # Parsing is only queued for an asset that actually passed scanning. Queuing it
     # regardless produced a task that could never run — the parse worker refuses an
     # unscanned asset — and left the upload looking accepted. A blocked upload is
-    # reported as blocked, with the reason.
+    # reported as blocked, with the reason. A licensed copy is archived: kept, and
+    # never parsed (ADR-0031).
     scan_required = container.settings.malware_scan_required_for_uploads
     scan_passed = asset.malware_scan_status is MalwareScanStatus.PASSED
+    archived = is_archive_only(asset)
     task_id: str | None = None
-    if scan_passed or not scan_required:
+    if (scan_passed or not scan_required) and not archived:
         task = await container.orchestrator.submit(
             workspace_id=actor.workspace_id,
             actor_id=actor.user_id,
@@ -2391,9 +2393,10 @@ async def assisted_upload(
         "malware_scan_status": asset.malware_scan_status.value,
         "identity_verified": asset.identity_verified,
         "parse_task_id": task_id,
+        "archived": archived,
         "blocked_reason": (
             None
-            if task_id
+            if task_id or archived
             else f"scanning did not pass ({asset.malware_scan_status.value}); "
             "a steward must resolve this before the document is parsed"
         ),

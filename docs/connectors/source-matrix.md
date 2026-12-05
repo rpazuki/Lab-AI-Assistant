@@ -17,7 +17,7 @@ than restating a number that will silently go stale.
 | `openalex` | discover, resolve, delta | OpenAlex id, DOI, PMID | metadata, OA location | [OpenAlex](https://docs.openalex.org/) |
 | `datacite` | discover, resolve | DataCite DOI | dataset metadata | [DataCite REST](https://support.datacite.org/docs/api) |
 | `unpaywall` | resolve | DOI → OA location | OA route evidence | [Unpaywall](https://unpaywall.org/products/api) |
-| `elsevier` | acquire | DOI (Elsevier's papers only) | OA full text (Elsevier XML), with a key | [Elsevier TDM](https://dev.elsevier.com/tecdoc_text_mining.html), [ADR-0030](../architecture/adr/0030-elsevier-article-api.md) |
+| `elsevier` | acquire | DOI (Elsevier's papers only) | OA full text (Elsevier XML), with a key; subscribed copies archived, with the steward's setting | [Elsevier TDM](https://dev.elsevier.com/tecdoc_text_mining.html), [ADR-0030](../architecture/adr/0030-elsevier-article-api.md), [ADR-0031](../architecture/adr/0031-licensed-copies-archived.md) |
 | `internal_upload` | acquire | content digest | assisted upload | workspace policy |
 
 ## Why these

@@ -188,6 +188,12 @@ class Settings(BaseSettings):
     #: Applies to rights decisions made after it is set; earlier decisions keep
     #: the actions they were granted.
     rights_replicate_open_content: bool = False
+    #: Whether the fetcher may keep a licensed copy: a subscribed article a
+    #: publisher's API serves to this network (Elsevier's, with its key). Such a
+    #: copy is archived and never used: not parsed, indexed, searched or sent to a
+    #: model (ADR-0031). A data-steward decision, off by default. An upload under
+    #: a subscription is archived the same way without it.
+    rights_archive_licensed_content: bool = False
 
     # ── database ────────────────────────────────────────────────────────────
     # Owner of this address: Settings (local) and the compose `environment:`

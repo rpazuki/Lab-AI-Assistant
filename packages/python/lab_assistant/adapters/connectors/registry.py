@@ -124,6 +124,10 @@ def registry_summary(registry: ConnectorRegistryImpl) -> list[dict[str, object]]
                 "max_concurrent": capabilities.rate_policy.max_concurrent,
                 "required_secret_names": sorted(capabilities.required_secret_names),
                 "credential_configured": bool(getattr(registry.get(connector_id), "api_key", None)),
+                # Asked on the licensed route, for a copy to archive (ADR-0031).
+                "serves_licensed": bool(
+                    getattr(registry.get(connector_id), "serves_licensed", False)
+                ),
                 "data_classification": capabilities.data_classification,
                 "owner": capabilities.owner,
             }

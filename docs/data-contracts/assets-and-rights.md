@@ -1,6 +1,6 @@
 Status: active
 Owner: data steward + admin
-Last verified: 2026-12-03
+Last verified: 2026-12-04
 Source of truth: `packages/python/lab_assistant/policy/rights.py`, `application/acquisition.py`
 
 # Assets and rights
@@ -54,6 +54,23 @@ Every verdict carries its evidence: which rule matched, which licence statement,
 policy version, and when it expires. **`unknown` is not `permitted`.** An unknown
 verdict blocks content actions and asks a human.
 
+## Licensed copies are archived
+
+A copy that came under a subscription or licence is kept and not used
+([ADR-0031](../architecture/adr/0031-licensed-copies-archived.md)). The policy's first
+rule, `licensed-archive-only`, matches an access basis containing the word
+`subscription`, `licensed`, `entitled` or `entitlement`, and denies everything that
+reads the text: `process_local`, embeddings, `index`, displays, `send_to_external_model`,
+exports and `replicate_content`. A deny is final, so an attested upload or an open
+licence does not give them back. The asset is marked `archive_only`, its plan is
+`archived`, and it is never parsed, so nothing of it is in Ask.
+
+| Where it comes from | Access basis | Kept? |
+|---|---|---|
+| an upload under the library's subscription | `institutional_subscription_copy` (the form's default) | archived |
+| the licensed route: a publisher's API serving this network | `elsevier_article_api_subscription` | archived, only with `LAB_RIGHTS_ARCHIVE_LICENSED_CONTENT=true` |
+| an open-access upload, or an author's copy | `open_access_copy`, `author_shared_copy` | used, as its licence and attestation allow |
+
 ## Rights after publication
 
 A release is immutable and a decision is not: `revoke_rights` rewrites the decision row,
@@ -72,7 +89,8 @@ Attempted in order, each attempt recorded with its own outcome:
 1. an open-access full-text API (JATS or XML where available);
 2. a publisher-declared open-access PDF;
 3. a repository or preprint copy, where the manifestation is acceptable;
-4. an entitled route the workspace is licensed for;
+4. an entitled route the workspace is licensed for (`licensed_tdm`: a copy kept is
+   archived, never read; only with the steward's setting);
 5. **assisted upload** — a human supplies a copy they are entitled to.
 
 Route 5 is a first-class path, not a failure. The item sits in `awaiting_user`, holding

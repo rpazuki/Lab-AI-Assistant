@@ -14,7 +14,9 @@ fallback switched on, such a paper's abstract stands in for it:
   document, an asset marked ``version: abstract``, parsed like any other text.
   Eligible: included, an abstract on record, its plan waiting for a person or
   failed, and no file stored for it yet. Its plan becomes **partial**: it is in
-  the collection, but only as its abstract, and an upload is still wanted;
+  the collection, but only as its abstract, and an upload is still wanted. A
+  paper whose licensed copy is archived (ADR-0031) is eligible too, since that
+  copy is never read; its plan stays **archived**;
 * **releases** take a paper's full text when there is one, and its abstract only
   while the fallback is on. Ask marks every source that is an abstract, and the
   answer says so;
@@ -43,6 +45,7 @@ from lab_assistant.domain.assets import (
     MalwareScanStatus,
     ValidationStatus,
     is_abstract,
+    is_archive_only,
 )
 from lab_assistant.domain.scope import ApprovalState, ConfigKind, ConfigVersion
 from lab_assistant.domain.screening import plain_text
@@ -55,8 +58,9 @@ FALLBACK_ID = "abstract-fallback"
 #: Documents built per call; the page repeats the call until none remain.
 CHUNK = 500
 
-#: Plans an abstract may stand in for: no route returned the paper.
-WAITING = ("assisted", "failed")
+#: Plans an abstract may stand in for: no route returned the paper, or the copy
+#: one returned is archived and never read.
+WAITING = ("assisted", "failed", "archived")
 
 #: What an abstract document may be used for (the abstract-fallback rule).
 ACTIONS = frozenset(
@@ -178,7 +182,9 @@ class AbstractFallbackService:
                 plan = await uow.assets.get_plan(ws, plan_id)
                 if plan is None or plan.status not in WAITING:
                     continue
-                if await uow.assets.list_assets(ws, work_id=work_id):
+                # An archived copy is never read, so its abstract may stand in.
+                stored = await uow.assets.list_assets(ws, work_id=work_id)
+                if any(not is_archive_only(asset) for asset in stored):
                     continue
                 metadata = canonical_metadata(
                     list(await uow.observations.list_assertions(ws, work_id=work_id))
@@ -234,7 +240,8 @@ class AbstractFallbackService:
                 await register_object(uow, stored)
                 await uow.assets.add_asset(asset)
                 plan = await uow.assets.get_plan(ws, plan_id)
-                if plan is not None:
+                # An archived plan stays archived: its file is held, and unread.
+                if plan is not None and plan.status != "archived":
                     plan.status = "partial"
                     plan.version += 1
                     await uow.assets.update_plan(plan)
@@ -283,10 +290,14 @@ class AbstractFallbackService:
             ]
             if not plans:
                 return out
+            plan_status = {plan.work_id: plan.status for plan in plans}
+            # A file that is read, or an abstract already built for an archived
+            # copy, which stays archived and would otherwise be built again.
             with_file = {
                 asset.work_id
                 for asset in await uow.assets.list_assets(ws)
-                if not is_abstract(asset)
+                if not is_archive_only(asset)
+                and (not is_abstract(asset) or plan_status.get(asset.work_id) == "archived")
             }
             works = {
                 work.id: work

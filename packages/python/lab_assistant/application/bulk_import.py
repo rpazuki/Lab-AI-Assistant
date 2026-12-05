@@ -37,8 +37,10 @@ from uuid import UUID
 from lab_assistant.application.acquisition import AcquisitionService
 from lab_assistant.application.context import ActorContext, ServiceContext
 from lab_assistant.contracts.errors import LabAssistantError, ValidationFailure
+from lab_assistant.domain.assets import is_archive_only
 from lab_assistant.domain.identity import IdentifierScheme, normalise_identifier
 from lab_assistant.domain.workspace import Capability
+from lab_assistant.policy.rights import is_licensed_access
 
 __all__ = [
     "BulkFile",
@@ -53,6 +55,11 @@ _log = logging.getLogger(__name__)
 
 #: Plans a person is expected to complete.
 WAITING_PLAN_STATES = frozenset({"assisted", "failed"})
+
+#: What an archived file's row says: why it was stored and not parsed.
+ARCHIVED_DETAIL = (
+    "a licensed copy: archived, and not parsed, searched or sent to a model (ADR-0031)"
+)
 
 #: The most files one batch takes. A folder bigger than this is several batches,
 #: so one bad file never holds hundreds of good ones hostage in one request.
@@ -69,6 +76,8 @@ class FileOutcome(StrEnum):
     IMPORTED = "imported"
     #: The upload was accepted but scanning did not pass; a steward must resolve it.
     BLOCKED = "blocked"
+    #: Matched and stored as a licensed copy: archived, and not parsed (ADR-0031).
+    ARCHIVED = "archived"
     UNMATCHED = "unmatched"
     AMBIGUOUS = "ambiguous"
     #: Matched and refused by a check (rights, integrity, identity, size, type).
@@ -343,6 +352,7 @@ class BulkImportService:
                 identifiers=keys,
                 plan_id=plan_id,
                 work_id=work_id,
+                detail=ARCHIVED_DETAIL if is_licensed_access(access_basis) else None,
             )
         try:
             asset = await AcquisitionService(self._context).register_assisted_upload(
@@ -367,18 +377,25 @@ class BulkImportService:
                 detail=exc.detail,
             )
         blocked, task_id = await self._queue_parse(actor, asset)
+        archived = is_archive_only(asset)
         return FileResult(
             item.filename,
-            FileOutcome.BLOCKED if blocked else FileOutcome.IMPORTED,
+            FileOutcome.BLOCKED
+            if blocked
+            else FileOutcome.ARCHIVED
+            if archived
+            else FileOutcome.IMPORTED,
             identifiers=keys,
             plan_id=plan_id,
             work_id=work_id,
             asset_id=asset.id,
             parse_task_id=task_id,
-            detail=None
-            if not blocked
-            else f"scanning did not pass ({asset.malware_scan_status.value}); a steward must "
-            "resolve this before the document is parsed",
+            detail=f"scanning did not pass ({asset.malware_scan_status.value}); a steward must "
+            "resolve this before the document is used"
+            if blocked
+            else ARCHIVED_DETAIL
+            if archived
+            else None,
         )
 
     async def _queue_parse(self, actor: ActorContext, asset: Any) -> tuple[bool, UUID | None]:
@@ -393,7 +410,8 @@ class BulkImportService:
         scan_required = self._context.settings.malware_scan_required_for_uploads
         if asset.malware_scan_status is not MalwareScanStatus.PASSED and scan_required:
             return True, None
-        if self._orchestrator is None:
+        if self._orchestrator is None or is_archive_only(asset):
+            # An archived copy is kept, not read.
             return False, None
         task = await self._orchestrator.submit(
             workspace_id=actor.workspace_id,

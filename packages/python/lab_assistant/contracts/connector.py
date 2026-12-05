@@ -268,6 +268,11 @@ class AcquisitionRequest(BaseModel):
     #: The publisher discovery recorded, so a publisher's own API can tell its
     #: papers from others without asking for each one.
     publisher: str | None = None
+    #: Whether a licensed copy may be kept: one a publisher serves to this
+    #: network under its subscription, not openly. Set only when the plan has the
+    #: licensed route, which the rights policy grants; otherwise a source refuses
+    #: such a copy rather than returning it.
+    keep_licensed: bool = False
 
 
 class RawAcquisition(BaseModel):
@@ -282,6 +287,9 @@ class RawAcquisition(BaseModel):
     access_basis: str | None = None
     source_url_redacted: str | None = None
     embedded_identifiers: tuple[Identifier, ...] = ()
+    #: Served under this network's subscription rather than openly. Decided on
+    #: the licensed route, whichever route asked for it: it is archived, not used.
+    licensed: bool = False
 
 
 @runtime_checkable

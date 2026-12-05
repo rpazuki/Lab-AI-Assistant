@@ -11,6 +11,12 @@ import type { AcquisitionPlan } from "@/types";
 
 /** Files the API accepts in one request; a bigger drop is sent in turns. */
 const BATCH = 200;
+
+/** What the access basis decides: a licensed copy is archived, not used (ADR-0031). */
+export const ACCESS_BASIS_INFO =
+  "A licensed copy (a subscription's, such as institutional_subscription_copy) is archived: " +
+  "kept, and not parsed, searched or sent to a model. Use open_access_copy for an open-access paper.";
+
 /**
  * Bytes sent in one request. The gateway in front of the API refuses a larger
  * request outright (50 MB on the lab server), with a page of its own the client
@@ -277,7 +283,7 @@ export function BulkImport({
           />
         </label>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Access basis">
+          <Field label="Access basis" info={ACCESS_BASIS_INFO}>
             <Input value={accessBasis} onChange={(event) => setAccessBasis(event.target.value)} />
           </Field>
           <Field label="Attestation (applies to every file)">

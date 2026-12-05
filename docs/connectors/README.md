@@ -92,6 +92,11 @@ seconds and 400 an hour. A response Elsevier's own record does not mark open acc
 refused (`entitlement_required`) however the network was entitled to it, and the XML it
 keeps is parsed in its own format, with the paper's own section names.
 
+With `LAB_RIGHTS_ARCHIVE_LICENSED_CONTENT=true` it also serves the **licensed route**
+([ADR-0031](../architecture/adr/0031-licensed-copies-archived.md)): a subscribed article
+is kept, marked `licensed`, and archived. It is never parsed, so it is not in Ask and
+reaches no model. `lab config connectors` reports `licensed_route` on or off.
+
 ## What a deployment actually has
 
 `live_connector_registry(settings)` builds the registry for the API, the workers, and

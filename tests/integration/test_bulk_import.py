@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from lab_assistant.application.acquisition import parse_readiness
 from lab_assistant.application.bulk_import import (
     BulkFile,
     BulkImportService,
@@ -22,7 +23,14 @@ from lab_assistant.application.bulk_import import (
 )
 from lab_assistant.contracts.connector import IdentifierScheme
 from lab_assistant.contracts.errors import ValidationFailure
-from lab_assistant.domain.assets import AcquisitionPlan, Manifestation, ManifestationKind
+from lab_assistant.contracts.policy import PolicyAction
+from lab_assistant.contracts.stage import StageName
+from lab_assistant.domain.assets import (
+    AcquisitionPlan,
+    Manifestation,
+    ManifestationKind,
+    is_archive_only,
+)
 from lab_assistant.domain.identity import Work, WorkIdentifier
 from lab_assistant.domain.workspace import Role
 from lab_assistant.testing import build_harness, make_actor
@@ -220,8 +228,8 @@ class TestImport:
         [result] = await BulkImportService(harness.context, harness.orchestrator).run(
             actor,
             files=[BulkFile("10.1234_waiting.one.pdf", content, "application/pdf")],
-            access_basis="institutional_subscription_copy",
-            attestation="Obtained through the library subscription.",
+            access_basis="open_access_copy",
+            attestation="Downloaded from the publisher's open-access page.",
         )
         assert result.outcome in (FileOutcome.IMPORTED, FileOutcome.BLOCKED), result.detail
         assert result.asset_id is not None
@@ -231,6 +239,68 @@ class TestImport:
         assert asset.work_id == (await _work_of(harness, actor, plans["10.1234/waiting.one"]))
         if result.outcome is FileOutcome.IMPORTED:
             assert result.parse_task_id is not None
+
+
+class TestLicensedCopy:
+    """A subscription copy is archived: kept, and never parsed (ADR-0031)."""
+
+    async def test_it_is_archived_and_not_parsed(self, seeded) -> None:
+        harness, actor, plans = seeded
+        content = _pdf(first_page="Lipid accumulation. doi:10.1234/waiting.one")
+        [result] = await BulkImportService(harness.context, harness.orchestrator).run(
+            actor,
+            files=[BulkFile("10.1234_waiting.one.pdf", content, "application/pdf")],
+            access_basis="institutional_subscription_copy",
+            attestation="Obtained through the library subscription.",
+        )
+        assert result.outcome is FileOutcome.ARCHIVED, result.detail
+        assert result.parse_task_id is None
+        assert "archived" in (result.detail or "")
+        async with harness.context.uow_factory() as uow:
+            asset = await uow.assets.get_asset(actor.workspace_id, result.asset_id)
+            plan = await uow.assets.get_plan(actor.workspace_id, plans["10.1234/waiting.one"])
+            decision = await uow.policies.get_rights_decision(
+                actor.workspace_id, asset.rights_decision_id
+            )
+            parses = await uow.tasks.list_tasks(actor.workspace_id, stage=StageName.PARSING.value)
+        assert is_archive_only(asset)
+        assert plan.status == "archived"
+        assert parses == []
+        now = harness.context.now()
+        assert decision.permits(PolicyAction.STORE_CONTENT, now=now)
+        for action in (
+            PolicyAction.PROCESS_LOCAL,
+            PolicyAction.INDEX,
+            PolicyAction.SEND_TO_EXTERNAL_MODEL,
+            PolicyAction.DISPLAY_EXCERPT,
+        ):
+            assert not decision.permits(action, now=now), action
+
+    async def test_the_parse_gate_refuses_it_too(self, seeded) -> None:
+        """Even a parse queued by hand does not read it."""
+        harness, actor, _ = seeded
+        content = _pdf(first_page="Lipid accumulation. doi:10.1234/waiting.one")
+        [result] = await BulkImportService(harness.context, harness.orchestrator).run(
+            actor,
+            files=[BulkFile("10.1234_waiting.one.pdf", content, "application/pdf")],
+            access_basis="institutional_subscription_copy",
+            attestation="Obtained through the library subscription.",
+        )
+        async with harness.context.uow_factory() as uow:
+            asset = await uow.assets.get_asset(actor.workspace_id, result.asset_id)
+            decision = await uow.policies.get_rights_decision(
+                actor.workspace_id, asset.rights_decision_id
+            )
+        blockers = parse_readiness(
+            asset=asset, rights=decision, now=harness.context.now(), require_scan=False
+        )
+        assert "rights decision does not permit local processing" in blockers
+
+    async def test_a_dry_run_says_it_would_be_archived(self, seeded) -> None:
+        harness, actor, _ = seeded
+        [result] = await _dry(harness, actor, BulkFile("10.1234_waiting.one.pdf", b"%PDF-1.7"))
+        assert result.outcome is FileOutcome.MATCHED
+        assert "archived" in (result.detail or "")
 
 
 async def _work_of(harness, actor, plan_id: UUID) -> UUID:

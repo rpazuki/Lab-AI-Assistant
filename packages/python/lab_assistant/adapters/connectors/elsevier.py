@@ -1,4 +1,4 @@
-"""Elsevier's article API: the full text of Elsevier's open-access articles, as XML.
+"""Elsevier's article API: the full text of Elsevier's articles, as XML.
 
 Elsevier links no PDF that an automated client may fetch: ScienceDirect answers
 one with a bot check. What it offers machines instead is its article API, which
@@ -19,10 +19,16 @@ attempt.
 **Open access is what Elsevier's own record says, not what was served.** On a
 university network the API serves subscribed articles too. A response whose
 ``coredata`` does not mark the article open access (an open-access article or
-Elsevier's open archive) is refused as ``entitlement_required``, and the text is
-not kept. The rights decision still has the last word: the licence the record
-names (``openaccessUserLicense``) is passed to it, in the short form the rules
-compare.
+Elsevier's open archive) is a licensed copy. It is refused as
+``entitlement_required`` and not kept, unless the plan has the licensed route
+(``keep_licensed``): then it is returned marked ``licensed``, with a
+subscription access basis, and the rights policy archives it without using it
+(ADR-0031). The rights decision has the last word either way: the licence the
+record names (``openaccessUserLicense``) is passed to it, in the short form the
+rules compare.
+
+**It also serves the licensed route** (``licensed_tdm``): the fetcher asks it on
+that route for papers no open route may fetch.
 
 **Full text, or nothing.** Without entitlement the API answers ``200`` with the
 record and no article. A response with neither an article body nor a scan's text
@@ -154,13 +160,15 @@ def _article_characters(element: ElementTree.Element | None) -> int:
 
 @dataclass
 class ElsevierArticleConnector(_HttpConnector):
-    """Elsevier's article retrieval API, for open-access full text only."""
+    """Elsevier's article retrieval API: open-access full text, and licensed copies to archive."""
 
     connector_id: str = "elsevier"
     connector_version: str = "1.0.0"
     base_url: str = "https://api.elsevier.com/content/article"
     #: Asks through the site gate, so its budget is spent only when it asks.
     paces_sites: ClassVar[bool] = True
+    #: Asked on the licensed route too, for a copy this network's subscription serves.
+    serves_licensed: ClassVar[bool] = True
 
     @property
     def capabilities(self) -> ConnectorCapabilities:
@@ -282,8 +290,10 @@ class ElsevierArticleConnector(_HttpConnector):
                 context={"host": _HOST},
             ).with_class(ErrorClass.TOO_LARGE)
         facts = article_facts(response.content)
-        if not facts.open_access:
-            # Served because this network is entitled, not because it is open.
+        # Served because this network is entitled, not because it is open: kept
+        # only when the plan may archive a licensed copy, and then only archived.
+        licensed = not facts.open_access
+        if licensed and not request.keep_licensed:
             raise LabAssistantError(
                 "Elsevier's record does not mark this article open access; it is not kept",
                 context={"host": _HOST},
@@ -305,7 +315,12 @@ class ElsevierArticleConnector(_HttpConnector):
             content=response.content,
             declared_media_type=ELSEVIER_ARTICLE_XML,
             licence_expression=short_licence(facts.licence),
-            access_basis="elsevier_article_api_open_access",
+            access_basis=(
+                "elsevier_article_api_subscription"
+                if licensed
+                else "elsevier_article_api_open_access"
+            ),
             source_url_redacted=self._redact(source),
             embedded_identifiers=tuple(request.identifiers),
+            licensed=licensed,
         )

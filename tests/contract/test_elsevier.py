@@ -255,11 +255,14 @@ def _connector(handle) -> ElsevierArticleConnector:
     )
 
 
-def _request(doi: str = DOI, publisher: str | None = None) -> AcquisitionRequest:
+def _request(
+    doi: str = DOI, publisher: str | None = None, *, keep_licensed: bool = False
+) -> AcquisitionRequest:
     return AcquisitionRequest(
         identifiers=(Identifier(scheme=IdentifierScheme.DOI, value=doi),),
         route="open_repository",
         publisher=publisher,
+        keep_licensed=keep_licensed,
     )
 
 
@@ -310,6 +313,33 @@ class TestTheConnector:
         connector = _connector(lambda request: httpx.Response(200, content=_article(body="")))
         with pytest.raises(LabAssistantError) as raised:
             await connector.acquire(_request())
+        assert raised.value.error_class is ErrorClass.ENTITLEMENT_REQUIRED
+
+    async def test_a_subscribed_article_is_returned_marked_licensed_when_it_may_be_kept(
+        self,
+    ) -> None:
+        """For the archive (ADR-0031): marked, so it is decided as a licensed copy."""
+        connector = _connector(
+            lambda request: httpx.Response(200, content=_article(open_access=False, licence=""))
+        )
+        raw = await connector.acquire(_request(keep_licensed=True))
+        assert raw.licensed
+        assert raw.access_basis == "elsevier_article_api_subscription"
+        assert raw.declared_media_type == ELSEVIER_ARTICLE_XML
+
+    async def test_an_open_article_is_not_marked_licensed_either_way(self) -> None:
+        connector = _connector(lambda request: httpx.Response(200, content=_article()))
+        raw = await connector.acquire(_request(keep_licensed=True))
+        assert not raw.licensed
+        assert raw.access_basis == "elsevier_article_api_open_access"
+
+    async def test_a_licensed_record_without_the_article_is_still_refused(self) -> None:
+        """Off the subscribed network the API sends the record alone: nothing to keep."""
+        connector = _connector(
+            lambda request: httpx.Response(200, content=_article(open_access=False, body=""))
+        )
+        with pytest.raises(LabAssistantError) as raised:
+            await connector.acquire(_request(keep_licensed=True))
         assert raised.value.error_class is ErrorClass.ENTITLEMENT_REQUIRED
 
     async def test_it_is_paced_through_the_site_gate_with_its_hourly_ceiling(self) -> None:

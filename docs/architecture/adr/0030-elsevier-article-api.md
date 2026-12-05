@@ -1,6 +1,6 @@
 Status: proposed
 Owner: technical owner + data steward
-Last verified: 2026-12-03
+Last verified: 2026-12-04
 Applies to: fetching Elsevier's open-access papers, and reading them
 
 # ADR-0030: Elsevier's open-access papers come from its article API, as XML read in its own format
@@ -39,6 +39,8 @@ nothing else.
   article open access (an open-access article or the open archive) is refused as
   `entitlement_required` and not kept; so is a record with no article text. The
   licence the record names goes to the rights decision, which has the last word.
+  Amended by [ADR-0031](0031-licensed-copies-archived.md): with the steward's
+  setting, a subscribed article is kept, archived and never read.
 
 **Elsevier's XML has a media type of its own**, `application/vnd.elsevier.article+xml`
 (`contracts/parsing.py`), detected by its root element, with its own parser
@@ -60,8 +62,9 @@ could not get are asked for again on the next press of Fetch included papers.
   for that licence.
 - Elsevier's 200-character limit on quoted text belongs to its text-mining licence
   for subscription content; an open-access article is under its own licence.
-  Nothing here caps excerpts. Before any licensed Elsevier content is kept, that
-  limit needs a home in the rights decision.
+  Nothing here caps excerpts. Licensed Elsevier content is kept only as an archived
+  copy that nothing reads (ADR-0031); before it is ever read, that limit needs a home
+  in the rights decision.
 - Files imported from pacq's ledger now come in as this XML where pacq holds it,
   rather than the PDF pacq typeset from it. Files already imported as typeset PDFs
   stay as they are.

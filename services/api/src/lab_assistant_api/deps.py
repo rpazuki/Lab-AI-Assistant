@@ -176,7 +176,8 @@ def build_container(settings: Settings) -> ApiContainer:
         id_factory=uuid_factory,
         policy_engine=PolicyEngine(),
         rights_policy=default_open_access_policy(
-            replicate_open_content=settings.rights_replicate_open_content
+            replicate_open_content=settings.rights_replicate_open_content,
+            archive_licensed_content=settings.rights_archive_licensed_content,
         ),
         model_transfer_policy=ModelTransferPolicy(
             approved_providers=("anthropic",) if settings.external_model_enabled else ()

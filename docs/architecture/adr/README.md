@@ -47,3 +47,4 @@ names its successor.
 | [0028](0028-archive-retention.md) | Archive deletion is reachability-based, planned, reviewed and re-verified (proposed) |
 | [0029](0029-reader-import.md) | A reader imports additively, under the producer's ids, and activates by alias (proposed) |
 | [0030](0030-elsevier-article-api.md) | Elsevier's open-access papers come from its article API, as XML read in its own format (proposed) |
+| [0031](0031-licensed-copies-archived.md) | A licensed copy is archived, and nothing reads it (proposed) |

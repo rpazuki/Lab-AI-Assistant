@@ -705,7 +705,13 @@ class TestTryingAgain:
 
         queue = FetchQueue(context, lab.harness.orchestrator)
         done = await queue.retry_waiting(lab.actor)
-        assert done == {"requeued": 1, "replanned": 0, "kept_for_a_person": 1, "already_tried": 0}
+        assert done == {
+            "requeued": 1,
+            "replanned": 0,
+            "licensed_route_added": 0,
+            "kept_for_a_person": 1,
+            "already_tried": 0,
+        }
         async with context.uow_factory() as uow:
             again = await uow.tasks.get(lab.ws, tasks[automatic.id])
             kept = await uow.tasks.get(lab.ws, tasks[upload_only.id])
@@ -735,6 +741,7 @@ class TestTryingAgain:
         assert await queue.retry_waiting(lab.actor) == {
             "requeued": 0,
             "replanned": 0,
+            "licensed_route_added": 0,
             "kept_for_a_person": 1,
             "already_tried": 1,
         }
@@ -1082,8 +1089,8 @@ class TestAbstractFallback:
                 + " ".join(f"Finding {n} on sterol {n * 7} in brood." for n in range(60))
             ),
             filename="paper.pdf",
-            access_basis="institutional_subscription_copy",
-            attestation="library copy",
+            access_basis="author_shared_copy",
+            attestation="the author's copy",
             declared_media_type="application/pdf",
         )
         assert await lab.status(plan) == "acquired"

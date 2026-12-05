@@ -610,6 +610,18 @@ def _config_connectors(settings: Settings) -> int:
     )
 
     summary = registry_summary(live_connector_registry(settings))
+    # Whether licensed copies are fetched (and archived): the steward's setting,
+    # and a source that serves them.
+    licensed_source = any(entry.get("serves_licensed") for entry in summary)
+    summary.append(
+        {
+            "licensed_route": "on"
+            if settings.rights_archive_licensed_content and licensed_source
+            else "off",
+            "archive_licensed_content": settings.rights_archive_licensed_content,
+            "licensed_source_registered": licensed_source,
+        }
+    )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 

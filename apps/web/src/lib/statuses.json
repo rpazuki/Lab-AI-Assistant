@@ -109,6 +109,7 @@
       "planned": "Routes to fetch the full text are planned and being tried.",
       "acquired": "The full text was fetched and passed its checks.",
       "partial": "No route returned the full text, so its abstract stands in for it until someone uploads a copy.",
+      "archived": "A licensed copy (a subscription's) is kept in the archive and not used: it is not parsed, searched or sent to a model.",
       "assisted": "No permitted route returned it. A person can upload a copy the lab is entitled to.",
       "unavailable": "No legal copy is available; only the metadata is kept.",
       "failed": "Every route failed. A person can still upload a copy."
@@ -150,6 +151,7 @@
       "unmatched": "No waiting paper matches it. Assign it by hand.",
       "ambiguous": "It could belong to more than one waiting paper. Assign it by hand.",
       "blocked": "Stored, but it did not pass the malware scan. A steward must resolve it before it is used.",
+      "archived": "Matched and stored as a licensed copy: kept in the archive, and not parsed, searched or sent to a model.",
       "rejected": "Matched, but refused by a check: rights, integrity, identity, size or file type.",
       "failed": "Not checked: the upload did not get through (too large for the server, or the server failed on it). The detail says why. Nothing was stored for it."
     }

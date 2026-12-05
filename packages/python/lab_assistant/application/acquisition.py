@@ -8,6 +8,11 @@ predecessor threw away.
 Assisted acquisition is a first-class loop: the same candidate, the same plan, the
 same validations, and the downstream tasks resume — not a separate upload page
 that leaves the queue behind.
+
+A licensed copy, fetched on the licensed route or uploaded under a subscription,
+is archived (ADR-0031): stored with its rights decision, marked
+``archive_only``, its plan ``archived``, and never parsed. Nothing of it is
+indexed, searched or sent to a model.
 """
 
 from __future__ import annotations
@@ -58,23 +63,28 @@ from lab_assistant.domain.assets import (
     ValidationStatus,
     asset_parse_blockers,
     is_abstract,
+    is_archive_only,
 )
 from lab_assistant.domain.identity import normalise_identifier
 from lab_assistant.domain.installation import InstallationCapability
-from lab_assistant.domain.states import RightsState
+from lab_assistant.domain.states import AcquisitionState, RightsState
 from lab_assistant.domain.workspace import Capability
 from lab_assistant.policy.rights import RightsRequest
 from lab_assistant.provenance.fingerprints import task_fingerprint
 
 __all__ = [
+    "ARCHIVED",
     "PERMITTED_MEDIA_TYPES",
     "PLAN_ACTIONS",
     "AcquisitionHandler",
     "AcquisitionPlanningHandler",
     "AcquisitionService",
+    "archive_only",
     "detect_media_type",
+    "licensed_route_available",
     "manifestation_kind",
     "route_ladder",
+    "with_licensed_route",
 ]
 
 #: ``acquisition/3`` paces each publisher site. Answers the unpaced fetcher got
@@ -82,7 +92,19 @@ __all__ = [
 #: next press of Fetch included papers asks those sites again, slowly.
 #: ``acquisition/4`` adds Elsevier's article API, obeys robots.txt and caps each
 #: site per hour: what the earlier fetcher could not get, this one may.
-IMPLEMENTATION_VERSION = "acquisition/4"
+#: ``acquisition/5`` adds the licensed route: a subscribed copy is archived.
+IMPLEMENTATION_VERSION = "acquisition/5"
+
+#: The plan status of a paper whose file is archived only: kept, never parsed.
+ARCHIVED = AcquisitionState.ARCHIVED.value
+
+
+def archive_only(decision: RightsDecision, *, now: datetime) -> bool:
+    """Whether a rights decision keeps a file and allows nothing that reads it."""
+    return decision.permits(PolicyAction.STORE_CONTENT, now=now) and not decision.permits(
+        PolicyAction.PROCESS_LOCAL, now=now
+    )
+
 
 #: Media types a parser profile exists for. Anything else is invalid content,
 #: not a "we'll try anyway".
@@ -289,10 +311,9 @@ class AcquisitionService:
             requested_actions=plan.requested_actions,
             decided_by_type="human_steward",
         )
-        if not decision.permits(PolicyAction.PROCESS_LOCAL, now=context.now()):
-            raise PolicyDenied(
-                "the recorded access basis does not permit local processing of this upload"
-            )
+        # A subscription copy is kept and not used: archived, never parsed.
+        if not decision.permits(PolicyAction.STORE_CONTENT, now=context.now()):
+            raise PolicyDenied("the recorded access basis does not permit keeping this upload")
 
         asset = await self.register_asset(
             actor=actor,
@@ -338,8 +359,9 @@ class AcquisitionService:
             # read as waiting, and a partial one as abstract-only.
             if asset.validation_status is ValidationStatus.PASSED:
                 stored_plan = await uow.assets.get_plan(actor.workspace_id, plan_id)
-                if stored_plan is not None and stored_plan.status != "acquired":
-                    stored_plan.status = "acquired"
+                status = ARCHIVED if is_archive_only(asset) else "acquired"
+                if stored_plan is not None and stored_plan.status != status:
+                    stored_plan.status = status
                     stored_plan.version += 1
                     await uow.assets.update_plan(stored_plan)
             await uow.commit()
@@ -446,6 +468,12 @@ class AcquisitionService:
                 "malware_scan_detail": scan_detail,
                 **evidence.as_metadata(),
                 **({"source": dict(source)} if source else {}),
+                # Kept and not used: never parsed, so never indexed or sent on.
+                **(
+                    {"archive_only": True}
+                    if archive_only(rights_decision, now=context.now())
+                    else {}
+                ),
             },
         )
         async with context.uow_factory() as uow:
@@ -775,16 +803,74 @@ def manifestation_kind(full_text_location: Any) -> ManifestationKind:
 
 
 def route_ladder(
-    decision: RightsDecision, kind: ManifestationKind, *, now: datetime
+    decision: RightsDecision, kind: ManifestationKind, *, now: datetime, licensed: bool = False
 ) -> list[AcquisitionRoute]:
-    """The routes tried in order: open ones only when the licence allows keeping a copy."""
+    """The routes tried in order: open ones only when the licence allows keeping a copy.
+
+    ``licensed`` adds the licensed route before a person's upload: a publisher's
+    API that serves this network's subscription, for a copy that is archived.
+    """
     routes: list[AcquisitionRoute] = []
     if decision.permits(PolicyAction.STORE_CONTENT, now=now):
         if kind is ManifestationKind.PMC_XML:
             routes.append(AcquisitionRoute.OPEN_ACCESS_API)
         routes.append(AcquisitionRoute.OPEN_REPOSITORY)
-    routes.append(AcquisitionRoute.USER_ASSISTED)
-    return routes
+    return list(with_licensed_route((*routes, AcquisitionRoute.USER_ASSISTED), licensed))
+
+
+def with_licensed_route(
+    routes: tuple[AcquisitionRoute, ...], licensed: bool = True
+) -> tuple[AcquisitionRoute, ...]:
+    """``routes`` with the licensed route before a person's upload, when ``licensed``."""
+    if not licensed or AcquisitionRoute.LICENSED_TDM in routes:
+        return tuple(routes)
+    at = (
+        routes.index(AcquisitionRoute.USER_ASSISTED)
+        if AcquisitionRoute.USER_ASSISTED in routes
+        else len(routes)
+    )
+    return (*routes[:at], AcquisitionRoute.LICENSED_TDM, *routes[at:])
+
+
+#: An access basis the licensed route's copies are decided on, for asking the
+#: policy whether it would keep one.
+_LICENSED_BASIS = "institutional_subscription"
+
+
+def licensed_route_available(context: ServiceContext) -> bool:
+    """Whether the fetcher may archive licensed copies: the policy keeps them, a source serves them.
+
+    The rights policy must allow storing what the licensed route brings (the
+    steward's ``LAB_RIGHTS_ARCHIVE_LICENSED_CONTENT``), and a registered source
+    must serve that route (Elsevier's article API, with its key).
+    """
+    verdict = context.rights_policy.evaluate(
+        RightsRequest(
+            workspace_id=UUID(int=0),
+            subject_type="manifestation",
+            subject_id=UUID(int=0),
+            licence_expression="unknown",
+            access_basis=_LICENSED_BASIS,
+            route=AcquisitionRoute.LICENSED_TDM,
+            requested_actions=frozenset({PolicyAction.STORE_CONTENT}),
+            now=context.now(),
+        )
+    )
+    if PolicyAction.STORE_CONTENT not in verdict.allowed_actions:
+        return False
+    return bool(_licensed_sources(context))
+
+
+def _licensed_sources(context: ServiceContext) -> list[str]:
+    """The registered sources that serve the licensed route."""
+    registry = context.connectors
+    if registry is None:
+        return []
+    return [
+        connector_id
+        for connector_id in registry.list_ids(operation=ConnectorOperation.ACQUIRE)
+        if getattr(registry.get(connector_id), "serves_licensed", False)
+    ]
 
 
 class AcquisitionPlanningHandler:
@@ -812,6 +898,7 @@ class AcquisitionPlanningHandler:
         assisted = 0
         metadata_only = 0
         next_tasks: list[TaskRequest] = []
+        licensed = licensed_route_available(context)
 
         async with context.uow_factory() as uow:
             # Planning covers the whole corpus. The predecessor's corpus already
@@ -890,7 +977,7 @@ class AcquisitionPlanningHandler:
                 metadata_only += 1
                 continue
 
-            route_order = route_ladder(decision, kind, now=context.now())
+            route_order = route_ladder(decision, kind, now=context.now(), licensed=licensed)
             if not decision.permits(PolicyAction.STORE_CONTENT, now=context.now()):
                 metadata_only += 1
 
@@ -976,7 +1063,10 @@ class AcquisitionHandler:
             stage=StageName.ACQUISITION,
             status=StageStatus.SUCCEEDED_NOOP,
             metrics={"outcome": AcquisitionOutcome.ALREADY_AVAILABLE.value},
-            next_tasks=(TaskRequest(stage=StageName.PARSING, inputs={"asset_id": str(asset.id)}),),
+            # An archived file is kept, not read.
+            next_tasks=()
+            if is_archive_only(asset)
+            else (TaskRequest(stage=StageName.PARSING, inputs={"asset_id": str(asset.id)}),),
         )
 
     async def execute(self, command: StageCommand) -> StageResult:
@@ -1035,12 +1125,25 @@ class AcquisitionHandler:
         acquired_asset: Asset | None = None
         attempt_number = 0
         retry_after: int | None = None
+        # The plan has the licensed route: a source may hand back a subscribed copy,
+        # which is decided on that route and archived, whichever route asked.
+        keep_licensed = AcquisitionRoute.LICENSED_TDM in plan.route_order
+        #: Sources asked already: the licensed route does not ask one twice.
+        asked: set[str] = set()
 
         for manifestation in manifestations or [None]:
             for route in plan.route_order:
                 if not route.is_automatic:
                     continue
-                for connector_id in registry.list_ids(operation=ConnectorOperation.ACQUIRE):
+                connector_ids = registry.list_ids(operation=ConnectorOperation.ACQUIRE)
+                if route is AcquisitionRoute.LICENSED_TDM:
+                    connector_ids = [
+                        connector_id
+                        for connector_id in connector_ids
+                        if getattr(registry.get(connector_id), "serves_licensed", False)
+                        and connector_id not in asked
+                    ]
+                for connector_id in connector_ids:
                     attempt_number += 1
                     connector = registry.get(connector_id)
                     attempt = AcquisitionAttempt(
@@ -1066,6 +1169,7 @@ class AcquisitionHandler:
                         request_identity=context.settings.connector_request_identity,
                         target_url=locations.url,
                         publisher=publisher if isinstance(publisher, str) else None,
+                        keep_licensed=keep_licensed,
                     )
                     api_host = _hostname(getattr(connector, "base_url", None))
                     try:
@@ -1103,6 +1207,7 @@ class AcquisitionHandler:
                             # said so without a request, and that is no attempt.
                             attempt_number -= 1
                             continue
+                        asked.add(connector_id)
                         attempt = attempt.model_copy(
                             update={
                                 "completed_at": context.now(),
@@ -1122,6 +1227,11 @@ class AcquisitionHandler:
                         final_outcome = attempt.outcome or final_outcome
                         continue
 
+                    asked.add(connector_id)
+                    # A subscribed copy came by the licensed route, whichever route
+                    # asked for it, and is decided as one.
+                    route_taken = AcquisitionRoute.LICENSED_TDM if raw.licensed else route
+                    attempt = attempt.model_copy(update={"route": route_taken})
                     decision = await self._service.decide_rights(
                         actor,
                         subject_type="manifestation",
@@ -1134,10 +1244,12 @@ class AcquisitionHandler:
                             or "unknown"
                         ),
                         access_basis=raw.access_basis,
-                        route=route,
+                        route=route_taken,
                         requested_actions=plan.requested_actions,
                     )
-                    if not decision.permits(PolicyAction.STORE_CONTENT, now=context.now()):
+                    if (raw.licensed and not keep_licensed) or not decision.permits(
+                        PolicyAction.STORE_CONTENT, now=context.now()
+                    ):
                         attempt = attempt.model_copy(
                             update={
                                 "completed_at": context.now(),
@@ -1162,7 +1274,7 @@ class AcquisitionHandler:
                         declared_media_type=raw.declared_media_type,
                         filename=None,
                         rights_decision=decision,
-                        route=route,
+                        route=route_taken,
                         connector_id=connector_id,
                         expected_identifiers=strong,
                         attempt=attempt,
@@ -1235,7 +1347,11 @@ class AcquisitionHandler:
             assert plan is not None
             if not retrying and not deferred:
                 plan.status = (
-                    "acquired"
+                    ARCHIVED
+                    if final_outcome.produced_asset
+                    and acquired_asset is not None
+                    and is_archive_only(acquired_asset)
+                    else "acquired"
                     if final_outcome.produced_asset
                     # Its abstract still stands in for it.
                     else "partial"
@@ -1261,12 +1377,20 @@ class AcquisitionHandler:
             )
 
         if acquired_asset is not None and final_outcome is AcquisitionOutcome.ACQUIRED:
+            archived = is_archive_only(acquired_asset)
             return StageResult(
                 stage=StageName.ACQUISITION,
                 status=StageStatus.SUCCEEDED,
-                metrics={"outcome": final_outcome.value, "attempts": len(attempts)},
+                metrics={
+                    "outcome": final_outcome.value,
+                    "attempts": len(attempts),
+                    **({"archived": True} if archived else {}),
+                },
                 quality_gates={"attempt_provenance_recorded": bool(attempts)},
-                next_tasks=(
+                # An archived copy is kept, not read: nothing of it is parsed.
+                next_tasks=()
+                if archived
+                else (
                     TaskRequest(
                         stage=StageName.PARSING, inputs={"asset_id": str(acquired_asset.id)}
                     ),
@@ -1331,8 +1455,9 @@ async def _requalify(
         stored.identity_verified = True
         await uow.assets.update_asset(stored)
         plan = await uow.assets.get_plan(workspace_id, plan_id)
-        if plan is not None and plan.status != "acquired":
-            plan.status = "acquired"
+        status = ARCHIVED if is_archive_only(stored) else "acquired"
+        if plan is not None and plan.status != status:
+            plan.status = status
             plan.version += 1
             await uow.assets.update_plan(plan)
         await uow.audit.append(

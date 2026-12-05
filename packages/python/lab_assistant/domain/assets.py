@@ -220,6 +220,17 @@ def is_abstract(asset: Asset) -> bool:
     return (asset.metadata or {}).get("version") == ABSTRACT_VERSION
 
 
+#: ``Asset.metadata["archive_only"]``: a file kept under a licence that allows
+#: nothing else yet (a subscription copy). It is stored and retained, and never
+#: parsed, so nothing of it is indexed, searched or sent to a model.
+ARCHIVE_ONLY = "archive_only"
+
+
+def is_archive_only(asset: Asset) -> bool:
+    """Whether the asset is archived only: kept, never parsed."""
+    return bool((asset.metadata or {}).get(ARCHIVE_ONLY))
+
+
 def asset_parse_blockers(
     asset: Asset,
     *,

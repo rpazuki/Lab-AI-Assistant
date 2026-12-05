@@ -29,6 +29,11 @@ licence the first did not): it gets the open routes and goes back in the queue.
 Until then it waits for an upload. The licence is checked against the rights
 policy without writing anything first, so a press over thousands of upload-only
 papers records a rights decision only for the ones that now pass.
+
+When the fetcher may archive licensed copies (``licensed_route_available``),
+every waiting paper whose plan lacks the licensed route gets it, before a
+person's upload, and goes back in the queue: a source that serves this network's
+subscription may hold it, and the copy is archived, not used (ADR-0031).
 """
 
 from __future__ import annotations
@@ -41,8 +46,10 @@ from lab_assistant.application.acquisition import (
     IDENTITY_RULE,
     PLAN_ACTIONS,
     AcquisitionService,
+    licensed_route_available,
     manifestation_kind,
     route_ladder,
+    with_licensed_route,
 )
 from lab_assistant.application.acquisition import IMPLEMENTATION_VERSION as FETCHER_VERSION
 from lab_assistant.application.context import ActorContext, ServiceContext, resolve_actor
@@ -194,8 +201,11 @@ class FetchQueue:
         actor.require(Capability.ACQUIRE)
         context = self._context
         ws = actor.workspace_id
-        upload_only: list[tuple[UUID, UUID]] = []
-        requeued = kept = tried = 0
+        #: Plans with no open route: an open licence found since may give them one.
+        no_open: list[tuple[UUID, UUID]] = []
+        requeued = kept = tried = licensed = 0
+        # Every waiting paper may now be asked on the licensed route, once.
+        licensed_route = licensed_route_available(context)
         after: tuple[datetime, UUID] | None = None
         while True:
             async with context.uow_factory() as uow:
@@ -216,17 +226,13 @@ class FetchQueue:
                     if plan is None:
                         kept += 1
                         continue
-                    if not any(route.is_automatic for route in plan.route_order):
-                        upload_only.append((task.id, plan.id))
+                    if not any(_is_open(route) for route in plan.route_order):
+                        no_open.append((task.id, plan.id))
                         continue
-                    if task.state is TaskState.FAILED and not await _recheckable(
-                        uow, ws, task, plan.work_id
-                    ):
-                        tried += 1
+                    if await self._licensed_route_added(uow, task, plan, licensed_route):
+                        licensed += 1
                         continue
-                    if task.state is TaskState.AWAITING_USER and _answered(
-                        await uow.assets.list_attempts(ws, plan_id=plan.id)
-                    ):
+                    if await _settled(uow, ws, task, plan):
                         tried += 1
                         continue
                     await _requeue(uow, task, plan)
@@ -236,12 +242,27 @@ class FetchQueue:
                 break
             after = (page[-1].created_at, page[-1].id)
         replanned = 0
-        for task_id, plan_id in upload_only:
+        for task_id, plan_id in no_open:
             if await self._replan(actor, task_id, plan_id):
                 replanned += 1
-            else:
-                kept += 1
-        requeued += replanned
+                continue
+            async with context.uow_factory() as uow:
+                plan = await uow.assets.get_plan(ws, plan_id)
+                task = await uow.tasks.get(ws, task_id)
+                if plan is None or task is None:
+                    kept += 1
+                elif await self._licensed_route_added(uow, task, plan, licensed_route):
+                    licensed += 1
+                elif not any(route.is_automatic for route in plan.route_order):
+                    kept += 1
+                elif await _settled(uow, ws, task, plan):
+                    tried += 1
+                else:
+                    # The licensed route, still worth asking.
+                    await _requeue(uow, task, plan)
+                    requeued += 1
+                await uow.commit()
+        requeued += replanned + licensed
         async with context.uow_factory() as uow:
             await uow.audit.append(
                 context.audit.build(
@@ -256,6 +277,7 @@ class FetchQueue:
                     metadata={
                         "requeued": requeued,
                         "replanned": replanned,
+                        "licensed_route_added": licensed,
                         "kept_for_a_person": kept,
                         "already_tried": tried,
                     },
@@ -265,9 +287,20 @@ class FetchQueue:
         return {
             "requeued": requeued,
             "replanned": replanned,
+            "licensed_route_added": licensed,
             "kept_for_a_person": kept,
             "already_tried": tried,
         }
+
+    @staticmethod
+    async def _licensed_route_added(uow: Any, task: Any, plan: Any, available: bool) -> bool:
+        """Give the plan the licensed route, once, and queue it: whether it did."""
+        routes = with_licensed_route(plan.route_order, available)
+        if routes == tuple(plan.route_order):
+            return False
+        plan.route_order = routes
+        await _requeue(uow, task, plan, force_plan=True)
+        return True
 
     async def _replan(self, actor: ActorContext, task_id: UUID, plan_id: UUID) -> bool:
         """Give an upload-only plan the open routes, if discovery now records an open licence.
@@ -340,7 +373,9 @@ class FetchQueue:
                 requested_actions=actions,
                 evidence_assertion_ids=(assertion_id,),
             )
-            routes = route_ladder(decision, kind, now=context.now())
+            routes = route_ladder(
+                decision, kind, now=context.now(), licensed=licensed_route_available(context)
+            )
             if not any(r.is_automatic for r in routes):
                 continue
             async with context.uow_factory() as uow:
@@ -379,6 +414,20 @@ class FetchQueue:
                 await uow.commit()
             return True
         return False
+
+
+def _is_open(route: AcquisitionRoute) -> bool:
+    """A route that fetches an open copy: automatic, and not the licensed route."""
+    return route.is_automatic and route is not AcquisitionRoute.LICENSED_TDM
+
+
+async def _settled(uow: Any, ws: UUID, task: Any, plan: Any) -> bool:
+    """Whether asking again would get the same answer from every source."""
+    if task.state is TaskState.FAILED and not await _recheckable(uow, ws, task, plan.work_id):
+        return True
+    return task.state is TaskState.AWAITING_USER and _answered(
+        await uow.assets.list_attempts(ws, plan_id=plan.id)
+    )
 
 
 async def _requeue(uow: Any, task: Any, plan: Any, *, force_plan: bool = False) -> None:

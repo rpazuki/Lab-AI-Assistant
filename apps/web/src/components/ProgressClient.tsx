@@ -284,6 +284,11 @@ export function ProgressClient() {
                   value: n(acquisition.plans.partial),
                   note: "its abstract stands in until an upload",
                 },
+                {
+                  label: "Archived (licensed)",
+                  value: n(acquisition.plans.archived),
+                  note: "kept, not searched or sent to a model",
+                },
                 { label: "Failed", value: n(acquisition.plans.failed) },
                 { label: "Still being fetched", value: n(acquisition.plans.planned) },
                 { label: "Preprint versions", value: n(acquisition.preprints) },

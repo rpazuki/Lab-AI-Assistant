@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AbstractFallback } from "@/components/AbstractFallback";
-import { BulkImport } from "@/components/BulkImport";
+import { ACCESS_BASIS_INFO, BulkImport } from "@/components/BulkImport";
 import { CandidateReview } from "@/components/CandidateReview";
 import { CollectionSetup } from "@/components/CollectionSetup";
 import { filterSelectClass, PaperFilterFields } from "@/components/PaperFilterFields";
@@ -522,7 +522,8 @@ function AssistedUploadForm({
     >
       <Alert tone="info" className="mb-4">
         {whyUpload(plan)} An uploaded copy goes through the same integrity, malware, identity and
-        rights checks as a fetched one, and then on to parsing.
+        rights checks as a fetched one, and then on to parsing. A licensed copy is archived instead:
+        kept, and not parsed, searched or sent to a model.
       </Alert>
       <form
         className="max-w-xl space-y-4"
@@ -541,7 +542,8 @@ function AssistedUploadForm({
             onDone(
               `Uploaded for “${plan.paper?.title ?? `paper ${plan.work_id.slice(0, 8)}`}”: ` +
                 `identity ${uploaded.identity_verified ? "confirmed" : "not confirmed"}, ` +
-                `malware scan ${uploaded.malware_scan_status}.`,
+                `malware scan ${uploaded.malware_scan_status}` +
+                (uploaded.archived ? "; archived as a licensed copy, not parsed." : "."),
             );
           } catch (caught) {
             setResult(caught instanceof Error ? caught.message : "the upload was rejected");
@@ -550,7 +552,7 @@ function AssistedUploadForm({
           }
         }}
       >
-        <Field label="Access basis">
+        <Field label="Access basis" info={ACCESS_BASIS_INFO}>
           <Input value={accessBasis} onChange={(event) => setAccessBasis(event.target.value)} />
         </Field>
         <Field label="Attestation">
