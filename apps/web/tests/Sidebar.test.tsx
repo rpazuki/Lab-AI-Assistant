@@ -104,7 +104,7 @@ describe("Sidebar", () => {
     render(<Sidebar />);
     await screen.findByRole("button", { name: "Sign out" });
     expect(sections()).toEqual([
-      "Ask", "Search", "Analytics", "Collections", "Collection progress", "Review", "Datasheets", "Answer reviews", "Releases",
+      "Ask", "Search", "Analytics", "Collections", "Collection progress", "Fetch report", "Review", "Datasheets", "Answer reviews", "Releases",
       "Evaluation",
       "Members", "Operations", "How-to guides",
     ]);

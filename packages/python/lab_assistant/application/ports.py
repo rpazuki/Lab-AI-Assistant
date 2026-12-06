@@ -805,6 +805,34 @@ class WorkRepository(Protocol):
     async def count_decisions(self, workspace_id: UUID, *, reason_code: str) -> int: ...
 
 
+@dataclass(frozen=True, slots=True)
+class PlanReportRow:
+    """One fetch plan as the fetch report reads it: where it stands and why.
+
+    ``outcome``, ``host``, ``note``, ``connector_id`` and ``worker_version`` are
+    the plan's latest attempt's (``None`` when it was never tried); ``task_state``
+    is its fetch task's. ``has_file`` counts a stored file other than an
+    abstract; ``has_abstract`` an abstract standing in, or one discovery holds.
+    """
+
+    plan_id: UUID
+    work_id: UUID
+    status: str
+    routes: tuple[str, ...]
+    outcome: str | None = None
+    host: str | None = None
+    note: str | None = None
+    connector_id: str | None = None
+    worker_version: str | None = None
+    attempted_at: datetime | None = None
+    task_state: str | None = None
+    doi: str | None = None
+    has_pmid: bool = False
+    has_pmcid: bool = False
+    has_abstract: bool = False
+    has_file: bool = False
+
+
 @runtime_checkable
 class AssetRepository(Protocol):
     async def add_manifestation(self, manifestation: Manifestation) -> None: ...
@@ -857,6 +885,10 @@ class AssetRepository(Protocol):
         self, workspace_id: UUID, *, worker_version: str
     ) -> dict[str, dict[str, int]]:
         """How each site answered this fetcher version: outcome counts per host."""
+        ...
+
+    async def plan_report_rows(self, workspace_id: UUID) -> list[PlanReportRow]:
+        """Every plan with its latest attempt, its task's state and its paper's identifiers."""
         ...
 
     async def add_attempt(self, attempt: AcquisitionAttempt) -> None: ...

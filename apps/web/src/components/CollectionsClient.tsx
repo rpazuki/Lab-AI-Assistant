@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AbstractFallback } from "@/components/AbstractFallback";
@@ -72,6 +73,14 @@ export const watchSweep = (taskId: string) =>
       (counts.replanned
         ? `, ${counts.replanned.toLocaleString()} of them papers that now have an open licence. `
         : ". ") +
+      (counts.open_access_route_added
+        ? `${counts.open_access_route_added.toLocaleString()} will be asked of Europe PMC by ` +
+          `their DOI or PMID for the first time. `
+        : "") +
+      (counts.stale_planned
+        ? `${counts.stale_planned.toLocaleString()} still read "planned" after their fetch ` +
+          `had finished and will be marked for what was found. `
+        : "") +
       `${counts.already_tried.toLocaleString()} were already tried by the current fetcher ` +
       `and stay with a person; ` +
       `${counts.kept_for_a_person.toLocaleString()} can only come from an upload. ` +
@@ -308,7 +317,11 @@ export function CollectionsClient() {
               to their paper, gives the open routes to upload-only papers that discovery now records
               an open licence for, and checks degraded documents against the parse limits below. Pressing it
               again does nothing twice: a planned paper is not planned again, and a paper every source
-              already answered stays with a person.
+              already answered stays with a person.{" "}
+              <Link className="text-link underline hover:no-underline" href="/fetch-report">
+                The fetch report
+              </Link>{" "}
+              says why each paper is where it is, and what would help.
             </span>
           </div>
           <div className="space-y-1" aria-label="Download the papers" role="group">

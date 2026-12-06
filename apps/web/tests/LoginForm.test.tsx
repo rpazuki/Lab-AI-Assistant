@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LoginForm } from "@/components/LoginForm";
 
+// Signing in ends in a full page load, so the router's cache cannot send the
+// member back to the sign-in form.
 const push = vi.fn();
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
+vi.mock("@/lib/loadPage", () => ({ loadPage: (path: string) => push(path) }));
 
 describe("LoginForm", () => {
   beforeEach(() => {
@@ -26,6 +28,8 @@ describe("LoginForm", () => {
     await userEvent.type(screen.getByLabelText(/password/i), "a-long-passphrase");
     await userEvent.click(screen.getByRole("button", { name: /sign in/i }));
     await waitFor(() => expect(push).toHaveBeenCalledWith("/ask"));
+    // Busy until the next page has loaded: no second press meanwhile.
+    expect(screen.getByRole("button", { name: /signing in/i })).toBeDisabled();
   });
 
   it("returns to the page the visitor was sent away from", async () => {

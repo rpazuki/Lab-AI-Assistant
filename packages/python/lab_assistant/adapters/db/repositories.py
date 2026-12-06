@@ -26,6 +26,7 @@ from lab_assistant.adapters.db.mapper import Mapper, uuid_list, uuid_or_none
 from lab_assistant.application.ports import (
     ObjectReference,
     ObjectReferenceSource,
+    PlanReportRow,
     WorkVisibilityRow,
 )
 from lab_assistant.contracts.archive import StageResultEnvelope
@@ -1762,6 +1763,107 @@ class _Assets(_Base):
         for host, outcome, count in result.all():
             sites.setdefault(str(host), {})[str(outcome)] = int(count)
         return sites
+
+    async def plan_report_rows(self, workspace_id: UUID) -> list[PlanReportRow]:
+        p, a, k = t.acquisition_plans, t.acquisition_attempts, t.tasks
+        i, summaries, assets = t.work_identifiers, t.work_summaries, t.assets
+        ranked = (
+            select(
+                a.c.acquisition_plan_id.label("plan_id"),
+                a.c.outcome,
+                a.c.source_host,
+                a.c.note,
+                a.c.connector_id,
+                a.c.worker_version,
+                a.c.requested_at,
+                func.row_number()
+                .over(
+                    partition_by=a.c.acquisition_plan_id,
+                    order_by=(a.c.requested_at.desc(), a.c.attempt_number.desc()),
+                )
+                .label("rank"),
+            )
+            .where(a.c.workspace_id == workspace_id)
+            .subquery()
+        )
+        latest = {
+            row.plan_id: row
+            for row in (await self._c.execute(select(ranked).where(ranked.c.rank == 1))).all()
+        }
+        task_states: dict[str, str] = {}
+        for inputs, state in (
+            await self._c.execute(
+                select(k.c.inputs, k.c.state)
+                .where(k.c.workspace_id == workspace_id, k.c.stage == "acquisition")
+                .order_by(k.c.created_at)
+            )
+        ).all():
+            if isinstance(inputs, dict) and inputs.get("plan_id"):
+                task_states[str(inputs["plan_id"])] = str(state)
+        identifiers: dict[UUID, dict[str, str]] = {}
+        for work_id, scheme, value in (
+            await self._c.execute(
+                select(i.c.work_id, i.c.scheme, i.c.value_normalized).where(
+                    i.c.workspace_id == workspace_id,
+                    i.c.status == "active",
+                    i.c.scheme.in_(("doi", "pmid", "pmcid")),
+                )
+            )
+        ).all():
+            identifiers.setdefault(work_id, {}).setdefault(str(scheme), str(value))
+        abstracts = set(
+            (
+                await self._c.execute(
+                    select(summaries.c.work_id).where(
+                        summaries.c.workspace_id == workspace_id,
+                        summaries.c.has_abstract.is_(True),
+                    )
+                )
+            ).scalars()
+        )
+        files: set[UUID] = set()
+        for work_id, metadata in (
+            await self._c.execute(
+                select(assets.c.work_id, assets.c.metadata_json).where(
+                    assets.c.workspace_id == workspace_id, assets.c.work_id.is_not(None)
+                )
+            )
+        ).all():
+            if (metadata or {}).get("version") == "abstract":
+                abstracts.add(work_id)
+            else:
+                files.add(work_id)
+        rows: list[PlanReportRow] = []
+        for plan_id, work_id, status, routes in (
+            await self._c.execute(
+                select(p.c.id, p.c.work_id, p.c.status, p.c.route_order).where(
+                    p.c.workspace_id == workspace_id
+                )
+            )
+        ).all():
+            attempt = latest.get(plan_id)
+            ids = identifiers.get(work_id, {})
+            rows.append(
+                PlanReportRow(
+                    plan_id=plan_id,
+                    work_id=work_id,
+                    status=str(status),
+                    routes=tuple(str(route) for route in routes or ()),
+                    outcome=attempt.outcome if attempt is not None else None,
+                    host=attempt.source_host if attempt is not None else None,
+                    note=attempt.note if attempt is not None else None,
+                    connector_id=attempt.connector_id if attempt is not None else None,
+                    worker_version=attempt.worker_version if attempt is not None else None,
+                    attempted_at=attempt.requested_at if attempt is not None else None,
+                    task_state=task_states.get(str(plan_id)),
+                    doi=ids.get("doi"),
+                    has_pmid="pmid" in ids,
+                    has_pmcid="pmcid" in ids,
+                    has_abstract=work_id in abstracts,
+                    has_file=work_id in files,
+                )
+            )
+        return rows
 
     async def add_attempt(self, attempt: AcquisitionAttempt) -> None:
         await self._upsert(ATTEMPTS, attempt)

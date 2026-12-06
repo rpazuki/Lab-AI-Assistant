@@ -96,6 +96,21 @@ Attempted in order, each attempt recorded with its own outcome:
 Route 5 is a first-class path, not a failure. The item sits in `awaiting_user`, holding
 no lease and counting toward no failure metric.
 
+Route 1 (`open_access_api`, Europe PMC) is asked for **every** paper, whatever licence
+discovery recorded: Europe PMC is asked by the paper's PMCID, or finds it by DOI or
+PMID, and what it serves comes with the licence Europe PMC records, on which the copy
+is decided when it arrives. A PMC or Europe PMC link names its PMCID, which is read from
+it. Routes 2 and 3 (`open_repository`) are planned only when the recorded licence allows
+keeping a copy; there an `http://` link is asked over https, and a landing page's
+`citation_pdf_url` meta tag is followed once, with every check a link gets. Each source is
+asked once per fetch, on the first route that asks it.
+
+A file already stored for the plan (an upload, an import) marks the plan `acquired`
+(`archived` for a licensed copy) without fetching again. A stored file that is not the
+paper does not stop the routes: they are tried for the right copy, and the paper goes
+to a person if none has it. An archived paper is asked of Europe PMC once more: an open
+copy found there is read, and the archived one is kept.
+
 There is no route that scrapes a page `robots.txt` disallows or bypasses a paywall.
 `robots_blocked` and `licence_not_permitted` are permanent outcomes and never retry.
 Every link a fetch follows, and every redirect hop, is checked against its site's

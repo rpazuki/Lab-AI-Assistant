@@ -69,6 +69,12 @@ export const NAV_GROUPS: readonly NavGroup[] = [
         icon: "progress",
         anyOf: ["manage_scope"],
       },
+      {
+        href: "/fetch-report",
+        label: "Fetch report",
+        icon: "progress",
+        anyOf: ["manage_scope"],
+      },
       { href: "/review", label: "Review", icon: "review", anyOf: ["review_claims", "review_parse"] },
       {
         href: "/datasheets",

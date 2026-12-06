@@ -40,6 +40,7 @@ import type {
   ExtractionEstimate,
   ExtractionRun,
   ExtractionTemplate,
+  FetchReport,
   IdentityConflict,
   IdentityConflictPage,
   Invitation,
@@ -664,6 +665,9 @@ export const mergeWorks = (keepWorkId: string, mergeWorkId: string, reasonCode: 
 /** How far the collection has got before publication, stage by stage. */
 export const collectionProgress = () => request<CollectionProgress>("/collection-progress");
 
+/** Every included paper's fetch, by status: why each is there, and what would help. */
+export const fetchReport = () => request<FetchReport>("/fetch-report");
+
 /** The adjustable parse-quality limits, each format's default, and why documents degrade. */
 export const getParseQuality = () => request<ParseQuality>("/parse-quality-limits");
 
@@ -689,6 +693,10 @@ export interface FetchSweepCounts {
   requeued: number;
   /** Upload-only papers given the open routes: discovery now records an open licence. */
   replanned: number;
+  /** Plans given the Europe PMC route, once: it finds the paper by DOI or PMID. */
+  open_access_route_added?: number;
+  /** Plans left "planned" after their fetch had finished, asked again to be marked. */
+  stale_planned?: number;
   kept_for_a_person: number;
   already_tried: number;
   degraded_promoted: number;

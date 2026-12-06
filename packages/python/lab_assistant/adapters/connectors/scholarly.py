@@ -18,6 +18,7 @@ replayable without contacting the source again.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
@@ -501,8 +502,9 @@ class EuropePmcConnector(_HttpConnector):
     """Europe PMC REST: discovery plus open-access full text."""
 
     connector_id: str = "europepmc"
-    #: 1.1.0: the record's language is kept.
-    connector_version: str = "1.1.0"
+    #: 1.1.0: the record's language is kept. 1.2.0: a fetch finds the PMCID from
+    #: the DOI or PMID.
+    connector_version: str = "1.2.0"
     base_url: str = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 
     @property
@@ -673,14 +675,59 @@ class EuropePmcConnector(_HttpConnector):
             ):
                 yield page
 
+    async def open_copy(self, identifiers: tuple[Identifier, ...]) -> tuple[str, str | None]:
+        """The PMCID of the work's open full text in Europe PMC, and its licence.
+
+        Discovery records a PMCID only when the source that found the paper gave
+        one, and most papers were found by sources that do not: Europe PMC was
+        asked for nearly seven thousand open papers it held and refused each for
+        want of a PMCID. It is asked by DOI (or PMID) instead. Only a record
+        whose DOI or PMID is the work's own counts, and only open full text: a
+        paper Europe PMC lists without it is not found here.
+        """
+        doi = next((i.value for i in identifiers if i.scheme is IdentifierScheme.DOI), None)
+        pmid = next((i.value for i in identifiers if i.scheme is IdentifierScheme.PMID), None)
+        if doi:
+            query = f'DOI:"{doi}"'
+        elif pmid:
+            query = f"EXT_ID:{pmid} AND SRC:MED"
+        else:
+            raise LabAssistantError(
+                "Europe PMC full text needs a PMCID, DOI or PMID; this work has none"
+            ).with_class(ErrorClass.NOT_FOUND)
+        response = await self._get(
+            f"{self.base_url}/search",
+            {"query": query, "format": "json", "resultType": "core", "pageSize": 5},
+        )
+        results = (response.json().get("resultList") or {}).get("result") or []
+        held: str | None = None
+        for result in results:
+            same = (bool(doi) and (result.get("doi") or "").strip().lower() == doi.lower()) or (
+                not doi and str(result.get("pmid") or "") == pmid
+            )
+            pmcid = (result.get("pmcid") or "").strip().upper()
+            if not same or not pmcid:
+                continue
+            if result.get("isOpenAccess") == "Y" or result.get("inEPMC") == "Y":
+                return pmcid, (result.get("license") or "").strip() or None
+            held = held or pmcid
+        if held:
+            raise LabAssistantError(
+                f"Europe PMC lists this paper ({held}) but holds no open full text of it"
+            ).with_class(ErrorClass.NOT_FOUND)
+        raise LabAssistantError("Europe PMC holds no full text of this paper").with_class(
+            ErrorClass.NOT_FOUND
+        )
+
     async def acquire(self, request: AcquisitionRequest) -> RawAcquisition:
         pmcid = next(
             (i.value for i in request.identifiers if i.scheme is IdentifierScheme.PMCID), None
         )
+        licence: str | None = None
+        identifiers = tuple(request.identifiers)
         if pmcid is None:
-            raise LabAssistantError(
-                "Europe PMC full text needs a PMCID; this work has none"
-            ).with_class(ErrorClass.NOT_FOUND)
+            pmcid, licence = await self.open_copy(identifiers)
+            identifiers = (*identifiers, Identifier(scheme=IdentifierScheme.PMCID, value=pmcid))
         response = await self._get(
             f"{self.base_url}/{pmcid}/fullTextXML", {}, accept="application/xml"
         )
@@ -694,10 +741,12 @@ class EuropePmcConnector(_HttpConnector):
             ),
             content=response.content,
             declared_media_type="application/xml",
-            licence_expression=None,  # the licence assertion comes from discovery
+            # Europe PMC's own record of the licence, when it was looked up;
+            # otherwise the licence discovery recorded decides.
+            licence_expression=licence,
             access_basis="europepmc_open_access",
             source_url_redacted=self._redact(str(response.url)),
-            embedded_identifiers=tuple(request.identifiers),
+            embedded_identifiers=identifiers,
         )
 
     async def changes(self, cursor: Cursor) -> AsyncIterator[RawPage]:
@@ -1300,10 +1349,14 @@ class UnpaywallResolver(_HttpConnector):
     """
 
     connector_id: str = "unpaywall"
-    connector_version: str = "1.0.0"
+    #: 1.1.0: ``http://`` links are asked over https, a landing page's
+    #: ``citation_pdf_url`` is followed, and a 202 is read as a bot check.
+    connector_version: str = "1.1.0"
     #: It downloads from whichever sites its links point at, so the fetch hands it
     #: a gate that paces each site (``acquire(request, gate=...)``).
     paces_sites: ClassVar[bool] = True
+    #: It follows open links: asked on the open-repository route, not before it.
+    asked_on_open_access_api: ClassVar[bool] = False
     base_url: str = "https://api.unpaywall.org/v2"
     contact: str | None = None
     #: Hosts an automated fetch may use. Anything else needs a steward decision.
@@ -1421,7 +1474,8 @@ class UnpaywallResolver(_HttpConnector):
         urls: list[str] = []
         for location in [payload.get("best_oa_location"), *(payload.get("oa_locations") or [])]:
             url = (location or {}).get("url_for_pdf")
-            if isinstance(url, str) and url not in urls:
+            url = _https(url) if isinstance(url, str) else None
+            if url and url not in urls:
                 urls.append(url)
         return urls
 
@@ -1443,9 +1497,10 @@ class UnpaywallResolver(_HttpConnector):
         then a definite answer.
         """
         failures: list[LabAssistantError] = []
-        if request.target_url:
+        target_url = _https(request.target_url) if request.target_url else None
+        if target_url:
             try:
-                return await self._fetch_pdf(request.target_url, request, gate=gate)
+                return await self._fetch_pdf(target_url, request, gate=gate)
             except LabAssistantError as exc:
                 failures.append(exc)
         try:
@@ -1458,7 +1513,7 @@ class UnpaywallResolver(_HttpConnector):
             if _worth_returning(exc) < 2:
                 failures.append(exc)
             found = []
-        for target in [url for url in found if url != request.target_url][:3]:
+        for target in [url for url in found if url != target_url][:3]:
             try:
                 return await self._fetch_pdf(target, request, gate=gate)
             except LabAssistantError as exc:
@@ -1504,8 +1559,9 @@ class UnpaywallResolver(_HttpConnector):
         owns = self.client is None
         url = target
         host = ""
+        followed_landing = False
         try:
-            for _ in range(4):
+            for _ in range(5):
                 self._check_location(url)
                 host = (urlparse(url).hostname or "").lower()
                 # Before the request, and again for every hop: a redirect to
@@ -1551,8 +1607,23 @@ class UnpaywallResolver(_HttpConnector):
                     location = response.headers.get("location")
                     if not location:
                         break
-                    # Each hop is checked again before it is followed.
-                    url = urljoin(url, location)
+                    # Each hop is checked again before it is followed, and asked
+                    # over https: a publisher redirecting to its own http address
+                    # serves the same file securely.
+                    url = _https(urljoin(url, location)) or urljoin(url, location)
+                    continue
+                if (
+                    response.status_code == 200
+                    and not followed_landing
+                    and not response.content.startswith(b"%PDF")
+                    and (pdf_link := citation_pdf_url(response.content, base=url))
+                    and pdf_link != url
+                ):
+                    # A landing page, not the file: publishers name the PDF in a
+                    # ``citation_pdf_url`` meta tag for indexers. Followed once,
+                    # with every check a link gets.
+                    followed_landing = True
+                    url = pdf_link
                     continue
                 break
             else:
@@ -1700,9 +1771,13 @@ def _bot_wall(response: httpx.Response) -> bool:
     A bot check answers the request rate, not the paper, so it is a push-back,
     not the "sign-in required" a real login page means.
     """
+    headers = response.headers
+    if response.status_code == 202:
+        # An empty "accepted" for a file is a challenge (AWS WAF and others answer
+        # a suspected bot so), never the file.
+        return not response.content.startswith(b"%PDF")
     if response.status_code not in (403, 503):
         return False
-    headers = response.headers
     server = headers.get("server", "").lower()
     if "cf-mitigated" in headers or "cf-chl-bypass" in headers:
         return True
@@ -1719,6 +1794,38 @@ def _bot_wall(response: httpx.Response) -> bool:
             )
         )
     return False
+
+
+def _https(url: str | None) -> str | None:
+    """``url`` over https: an ``http://`` link upgraded, anything else unchanged."""
+    if url and url.lower().startswith("http://"):
+        return "https://" + url[len("http://") :]
+    return url
+
+
+_META_TAG = re.compile(rb"<meta\b[^>]*>", re.IGNORECASE)
+_ATTRIBUTE = re.compile(rb"""([a-zA-Z_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+
+
+def citation_pdf_url(page: bytes, *, base: str) -> str | None:
+    """The PDF a landing page names in its ``citation_pdf_url`` meta tag, absolute and https.
+
+    Only the page's head is read (the first 256 KB): the tag is metadata for
+    indexers, and is in the head wherever it is used.
+    """
+    from html import unescape
+    from urllib.parse import urljoin
+
+    for tag in _META_TAG.findall(page[:262_144]):
+        attributes = {
+            name.lower(): (double or single) for name, double, single in _ATTRIBUTE.findall(tag)
+        }
+        if attributes.get(b"name", b"").lower() != b"citation_pdf_url":
+            continue
+        content = attributes.get(b"content", b"").decode("utf-8", "replace").strip()
+        if content:
+            return _https(urljoin(base, unescape(content)))
+    return None
 
 
 def _worth_returning(error: LabAssistantError) -> int:

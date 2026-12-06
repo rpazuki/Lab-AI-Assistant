@@ -869,6 +869,59 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
     ],
   },
   {
+    id: "fetch-report",
+    title: "Fetch report",
+    href: "/fetch-report",
+    icon: "progress",
+    anyOf: ["manage_scope"],
+    audience: "Data stewards and admins.",
+    summary: "See where every included paper's full text stands, why, and what can be done about it.",
+    sections: [
+      {
+        id: "reading",
+        title: "Reading the report",
+        statuses: ["acquisition", "acquisition_outcome"],
+        about: [
+          "Every included paper has a fetch plan, and every plan has a status. The report has one panel per status: what it means, where it leaves the paper in **Ask** (full text, abstract only, or nothing), and **why** its papers are there: the latest answer their sources gave, the sites that gave it, what those sites said (links and numbers taken out, so alike reasons count together), and **what can be done**.",
+          "Above the panels, **What Ask can use** counts papers by what Ask reads of them, and **Worth a press of Fetch included papers** says what the next press would change. Below them, **Publishers** lists, by DOI prefix, who publishes the papers still without a full text: where uploads would help most.",
+        ],
+        terms: [
+          {
+            term: "Planned, stale",
+            meaning:
+              "A plan still reading \"planned\" though its fetch has finished. The next press of Fetch included papers asks it again, quickly, and marks it for what it has.",
+          },
+          {
+            term: "Europe PMC, not asked",
+            meaning:
+              "A paper without a usable full text that the current fetcher has not asked of Europe PMC. It finds the paper by its DOI or PMID and fetches its open full text, with the licence it is under.",
+          },
+          {
+            term: "Earlier version of the fetcher",
+            meaning:
+              "The answer came from a fetcher that lacked some of today's routes. Fetch included papers asks those papers again.",
+          },
+          {
+            term: "No DOI or PMID",
+            meaning: "No source can be asked for such a paper: only an upload can bring it in.",
+          },
+        ],
+        howTos: [
+          {
+            title: "How to get more papers into Ask",
+            needs: STEWARD,
+            steps: [
+              "If **Worth a press of Fetch included papers** shows, press **Fetch included papers** and let it run: each site is asked at its own pace, so a large queue takes hours.",
+              "Read **Waiting for an upload** first: papers there without an abstract are not in Ask at all.",
+              "Use **Publishers** to see whose papers to gather, then upload them with **Import many PDFs at once** on **Collections**.",
+              "Come back to the report to see the counts move.",
+            ],
+          },
+        ],
+      },
+    ],
+  },
+  {
     id: "review",
     title: "Review",
     href: "/review",

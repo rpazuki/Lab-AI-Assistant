@@ -85,6 +85,7 @@ __all__ = [
     "manifestation_kind",
     "route_ladder",
     "with_licensed_route",
+    "with_open_access_route",
 ]
 
 #: ``acquisition/3`` paces each publisher site. Answers the unpaced fetcher got
@@ -93,7 +94,11 @@ __all__ = [
 #: ``acquisition/4`` adds Elsevier's article API, obeys robots.txt and caps each
 #: site per hour: what the earlier fetcher could not get, this one may.
 #: ``acquisition/5`` adds the licensed route: a subscribed copy is archived.
-IMPLEMENTATION_VERSION = "acquisition/5"
+#: ``acquisition/6`` asks Europe PMC for every paper (it finds the PMCID from the
+#: DOI or PMID), reads the PMCID in a PMC link, upgrades http links to https,
+#: follows a landing page's ``citation_pdf_url``, and fetches the paper again
+#: when the file stored for it is not the paper.
+IMPLEMENTATION_VERSION = "acquisition/6"
 
 #: The plan status of a paper whose file is archived only: kept, never parsed.
 ARCHIVED = AcquisitionState.ARCHIVED.value
@@ -805,17 +810,55 @@ def manifestation_kind(full_text_location: Any) -> ManifestationKind:
 def route_ladder(
     decision: RightsDecision, kind: ManifestationKind, *, now: datetime, licensed: bool = False
 ) -> list[AcquisitionRoute]:
-    """The routes tried in order: open ones only when the licence allows keeping a copy.
+    """The routes tried in order.
 
-    ``licensed`` adds the licensed route before a person's upload: a publisher's
-    API that serves this network's subscription, for a copy that is archived.
+    The open-access API (Europe PMC) comes first for every paper, whatever the
+    licence discovery recorded: what it serves comes with its own licence, and
+    the copy is decided on that licence when it arrives, so a paper discovery
+    knew no licence for can still be kept when Europe PMC holds it under one.
+    Open links (``open_repository``) only when the recorded licence allows
+    keeping a copy. ``licensed`` adds the licensed route before a person's
+    upload: a publisher's API that serves this network's subscription, for a
+    copy that is archived.
     """
-    routes: list[AcquisitionRoute] = []
+    del kind  # Europe PMC finds the PMCID itself now; kept for the callers' shape.
+    routes: list[AcquisitionRoute] = [AcquisitionRoute.OPEN_ACCESS_API]
     if decision.permits(PolicyAction.STORE_CONTENT, now=now):
-        if kind is ManifestationKind.PMC_XML:
-            routes.append(AcquisitionRoute.OPEN_ACCESS_API)
         routes.append(AcquisitionRoute.OPEN_REPOSITORY)
     return list(with_licensed_route((*routes, AcquisitionRoute.USER_ASSISTED), licensed))
+
+
+def with_open_access_route(routes: tuple[AcquisitionRoute, ...]) -> tuple[AcquisitionRoute, ...]:
+    """``routes`` with the open-access API first, for a plan made before it was asked."""
+    if AcquisitionRoute.OPEN_ACCESS_API in routes:
+        return tuple(routes)
+    return (AcquisitionRoute.OPEN_ACCESS_API, *routes)
+
+
+def open_access_api_available(context: ServiceContext) -> bool:
+    """Whether a registered source serves the open-access API route (Europe PMC)."""
+    registry = context.connectors
+    if registry is None:
+        return False
+    return any(
+        _asked_on(registry.get(connector_id), AcquisitionRoute.OPEN_ACCESS_API)
+        for connector_id in registry.list_ids(operation=ConnectorOperation.ACQUIRE)
+    )
+
+
+def _asked_on(connector: Any, route: AcquisitionRoute) -> bool:
+    """Whether a fetch asks this source on this route.
+
+    The licensed route asks only the sources that serve a subscription. The
+    open-access API route asks every source but those that only follow open
+    links or serve one publisher (Unpaywall, Elsevier): they are asked on the
+    routes after it, once.
+    """
+    if route is AcquisitionRoute.LICENSED_TDM:
+        return bool(getattr(connector, "serves_licensed", False))
+    if route is AcquisitionRoute.OPEN_ACCESS_API:
+        return bool(getattr(connector, "asked_on_open_access_api", True))
+    return True
 
 
 def with_licensed_route(
@@ -997,7 +1040,10 @@ class AcquisitionPlanningHandler:
                 await uow.assets.add_plan(plan)
                 await uow.commit()
             planned += 1
-            if route_order == [AcquisitionRoute.USER_ASSISTED]:
+            if not any(
+                route in (AcquisitionRoute.OPEN_REPOSITORY, AcquisitionRoute.LICENSED_TDM)
+                for route in route_order
+            ):
                 assisted += 1
             next_tasks.append(
                 TaskRequest(
@@ -1034,31 +1080,24 @@ class AcquisitionHandler:
         return task_fingerprint(command, implementation_version=self.implementation_version)
 
     async def _already_fetched(
-        self,
-        asset: Asset,
-        *,
-        plan_id: UUID,
-        workspace_id: UUID,
-        strong: tuple[Identifier, ...],
-        title: str | None,
+        self, asset: Asset, *, plan_id: UUID, workspace_id: UUID
     ) -> StageResult:
-        """A file is stored for this plan: parse it, once it is known to be the paper."""
-        unconfirmed = not asset.identity_verified and bool(strong)
-        if unconfirmed and not await _requalify(
-            self._context,
-            asset,
-            workspace_id=workspace_id,
-            plan_id=plan_id,
-            strong=strong,
-            title=title,
-        ):
-            return StageResult(
-                stage=StageName.ACQUISITION,
-                status=StageStatus.FAILED,
-                metrics={"outcome": AcquisitionOutcome.IDENTITY_MISMATCH.value},
-                error_class=ErrorClass.IDENTITY_MISMATCH,
-                error_detail="the stored file names neither the paper's identifiers nor its title",
-            )
+        """A file that is the paper is stored for this plan: mark the plan, and parse it.
+
+        The plan is marked ``acquired`` (``archived`` for a licensed copy) here
+        too. A file stored before the fetch ran (an upload, a ledger import) used
+        to leave its plan ``planned`` for good: the fetch found the file, queued
+        its parse and said nothing about the plan, so the paper read as still
+        waiting to be fetched when it was in Ask.
+        """
+        status = ARCHIVED if is_archive_only(asset) else AcquisitionState.ACQUIRED.value
+        async with self._context.uow_factory() as uow:
+            plan = await uow.assets.get_plan(workspace_id, plan_id)
+            if plan is not None and plan.status != status:
+                plan.status = status
+                plan.version += 1
+                await uow.assets.update_plan(plan)
+                await uow.commit()
         return StageResult(
             stage=StageName.ACQUISITION,
             status=StageStatus.SUCCEEDED_NOOP,
@@ -1108,14 +1147,42 @@ class AcquisitionHandler:
         if locations.pmcid and not any(i.scheme is IdentifierScheme.PMCID for i in strong):
             strong = (*strong, Identifier(scheme=IdentifierScheme.PMCID, value=locations.pmcid))
 
+        title = summary.title if summary else None
+        # A file confirmed as the paper first, and one that can be used before an
+        # archived one: a file stored after a wrong or licensed one is the one to
+        # keep using.
+        existing_assets.sort(
+            key=lambda asset: (not asset.identity_verified, is_archive_only(asset))
+        )
+        #: A stored file that is not the paper: the routes are tried for the right one.
+        wrong_file = False
+        #: A licensed copy, kept but not used: Europe PMC is asked for an open one.
+        archived_copy: Asset | None = None
+        route_order = tuple(plan.route_order)
         if existing_assets:
-            return await self._already_fetched(
-                existing_assets[0],
-                plan_id=plan_id,
-                workspace_id=workspace_id,
-                strong=strong,
-                title=summary.title if summary else None,
-            )
+            asset = existing_assets[0]
+            if (
+                asset.identity_verified
+                or not strong
+                or await _requalify(
+                    context,
+                    asset,
+                    workspace_id=workspace_id,
+                    plan_id=plan_id,
+                    strong=strong,
+                    title=title,
+                )
+            ):
+                if not (is_archive_only(asset) and AcquisitionRoute.OPEN_ACCESS_API in route_order):
+                    return await self._already_fetched(
+                        asset, plan_id=plan_id, workspace_id=workspace_id
+                    )
+                # An open copy in Europe PMC would put the paper in Ask; the
+                # archived one stays either way.
+                archived_copy = asset
+                route_order = (AcquisitionRoute.OPEN_ACCESS_API,)
+            else:
+                wrong_file = True
         registry = context.require_connectors()
         limiter = RateLimiter(context)
         #: Seconds until each site this fetch could not ask yet (busy or resting).
@@ -1132,17 +1199,15 @@ class AcquisitionHandler:
         asked: set[str] = set()
 
         for manifestation in manifestations or [None]:
-            for route in plan.route_order:
+            for route in route_order:
                 if not route.is_automatic:
                     continue
-                connector_ids = registry.list_ids(operation=ConnectorOperation.ACQUIRE)
-                if route is AcquisitionRoute.LICENSED_TDM:
-                    connector_ids = [
-                        connector_id
-                        for connector_id in connector_ids
-                        if getattr(registry.get(connector_id), "serves_licensed", False)
-                        and connector_id not in asked
-                    ]
+                # Each source once per fetch, on the first route that asks it.
+                connector_ids = [
+                    connector_id
+                    for connector_id in registry.list_ids(operation=ConnectorOperation.ACQUIRE)
+                    if connector_id not in asked and _asked_on(registry.get(connector_id), route)
+                ]
                 for connector_id in connector_ids:
                     attempt_number += 1
                     connector = registry.get(connector_id)
@@ -1278,7 +1343,7 @@ class AcquisitionHandler:
                         connector_id=connector_id,
                         expected_identifiers=strong,
                         attempt=attempt,
-                        expected_title=summary.title if summary else None,
+                        expected_title=title,
                     )
                     outcome = (
                         AcquisitionOutcome.IDENTITY_MISMATCH
@@ -1315,11 +1380,22 @@ class AcquisitionHandler:
             and bool(passing)
             and command.attempt < command.max_attempts
         )
+        #: Europe PMC had no open copy of an archived paper: it stays archived.
+        keep_archived = archived_copy is not None and not (
+            acquired_asset is not None and final_outcome is AcquisitionOutcome.ACQUIRED
+        )
+        if keep_archived:
+            deferred = retrying = False
         if deferred:
             final_outcome = AcquisitionOutcome.RATE_LIMITED_RETRYABLE
         elif retrying:
             final_outcome = passing[-1].outcome or AcquisitionOutcome.SOURCE_UNAVAILABLE_RETRYABLE
-        elif acquired_asset is None and AcquisitionRoute.USER_ASSISTED in plan.route_order:
+        elif (
+            acquired_asset is None or final_outcome is AcquisitionOutcome.IDENTITY_MISMATCH
+        ) and AcquisitionRoute.USER_ASSISTED in plan.route_order:
+            # Nothing fetched was the paper (or nothing was fetched): a person
+            # uploads it. A file that is not the paper is not "failed": the paper
+            # still exists, and someone can find it.
             final_outcome = AcquisitionOutcome.ASSISTED_REQUIRED
 
         async with context.uow_factory() as uow:
@@ -1345,7 +1421,7 @@ class AcquisitionHandler:
                 )
             plan = await uow.assets.get_plan(workspace_id, plan_id)
             assert plan is not None
-            if not retrying and not deferred:
+            if not retrying and not deferred and not keep_archived:
                 plan.status = (
                     ARCHIVED
                     if final_outcome.produced_asset
@@ -1363,6 +1439,12 @@ class AcquisitionHandler:
                 plan.version += 1
                 await uow.assets.update_plan(plan)
             await uow.commit()
+
+        if keep_archived:
+            assert archived_copy is not None
+            return await self._already_fetched(
+                archived_copy, plan_id=plan_id, workspace_id=workspace_id
+            )
 
         if deferred:
             # Spread over a minute, so papers waiting on one site do not all come
@@ -1410,7 +1492,13 @@ class AcquisitionHandler:
             metrics={"outcome": final_outcome.value, "attempts": len(attempts)},
             quality_gates={"attempt_provenance_recorded": bool(attempts)},
             human_action_required=(
-                "assisted acquisition required" if final_outcome.needs_human else None
+                (
+                    "the stored file is not this paper: upload the right one"
+                    if wrong_file
+                    else "assisted acquisition required"
+                )
+                if final_outcome.needs_human
+                else None
             ),
             # The error class decides retry behaviour, so it has to reflect the
             # outcome. Reporting a rate-limited attempt as `invalid_content` made it
@@ -1556,11 +1644,45 @@ def _full_text_locations(assertions: list) -> FullTextLocations:
             value = value.get("url")
         if not isinstance(value, str):
             continue
-        if value.lower().startswith("pmc:") and pmcid is None:
-            pmcid = value.split(":", 1)[1].strip() or None
-        elif value.startswith("https://") and url is None:
-            url = value
+        value = value.strip()
+        if value.lower().startswith("pmc:"):
+            pmcid = pmcid or value.split(":", 1)[1].strip() or None
+            continue
+        # A PMC link names the PMCID, and PMC's own pages now answer a script
+        # rather than the PDF: Europe PMC serves the same paper as XML.
+        pmcid = pmcid or pmcid_in_url(value)
+        if url is None:
+            url = https_link(value)
     return FullTextLocations(url=url, pmcid=pmcid)
+
+
+#: A PMCID in a PMC or Europe PMC article link.
+_PMC_LINK = re.compile(
+    r"^https?://(?:www\.ncbi\.nlm\.nih\.gov/pmc|pmc\.ncbi\.nlm\.nih\.gov|"
+    r"(?:www\.)?europepmc\.org)/articles/(PMC\d+)",
+    re.IGNORECASE,
+)
+
+
+def pmcid_in_url(url: str) -> str | None:
+    """The PMCID a PMC or Europe PMC article link names, upper-case; ``None`` otherwise."""
+    match = _PMC_LINK.match(url.strip())
+    return match.group(1).upper() if match else None
+
+
+def https_link(url: str) -> str | None:
+    """An open link as the fetcher may follow it: https, with ``http://`` upgraded.
+
+    Many repositories still list ``http://`` links for files they serve over
+    https too. The fetcher never sends a request in the clear, so the link is
+    asked over https; a site that cannot answer that way fails the request.
+    """
+    url = url.strip()
+    if url.lower().startswith("https://"):
+        return url
+    if url.lower().startswith("http://"):
+        return "https://" + url[len("http://") :]
+    return None
 
 
 def _first_value(assertions: list, predicate_value: str):

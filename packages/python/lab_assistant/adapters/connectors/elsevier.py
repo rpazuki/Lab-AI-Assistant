@@ -169,6 +169,8 @@ class ElsevierArticleConnector(_HttpConnector):
     paces_sites: ClassVar[bool] = True
     #: Asked on the licensed route too, for a copy this network's subscription serves.
     serves_licensed: ClassVar[bool] = True
+    #: One publisher's API: asked on the open-repository and licensed routes.
+    asked_on_open_access_api: ClassVar[bool] = False
 
     @property
     def capabilities(self) -> ConnectorCapabilities:

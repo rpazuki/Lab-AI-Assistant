@@ -310,6 +310,7 @@ class TestTheLicensedRoute:
         async with context.uow_factory() as uow:
             stored = await uow.assets.get_plan(lab.ws, plan.id)
         assert stored.route_order == (
+            AcquisitionRoute.OPEN_ACCESS_API,
             AcquisitionRoute.OPEN_REPOSITORY,
             AcquisitionRoute.LICENSED_TDM,
             AcquisitionRoute.USER_ASSISTED,

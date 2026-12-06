@@ -22,6 +22,7 @@ from uuid import UUID
 from lab_assistant.application.ports import (
     ObjectReference,
     ObjectReferenceSource,
+    PlanReportRow,
     WorkVisibilityRow,
 )
 from lab_assistant.contracts.archive import StageResultEnvelope
@@ -1370,6 +1371,70 @@ class _Assets:
                 continue
             sites[attempt.source_host][attempt.outcome.value] += 1
         return {host: dict(counts) for host, counts in sites.items()}
+
+    async def plan_report_rows(self, workspace_id: UUID) -> list[PlanReportRow]:
+        latest: dict[UUID, AcquisitionAttempt] = {}
+        for attempt in self._db.attempts.values():
+            if attempt.workspace_id != workspace_id:
+                continue
+            key = (attempt.requested_at or _EPOCH, attempt.attempt_number)
+            current = latest.get(attempt.acquisition_plan_id)
+            if current is None or key > (current.requested_at or _EPOCH, current.attempt_number):
+                latest[attempt.acquisition_plan_id] = attempt
+        tasks: dict[str, Any] = {}
+        for task in sorted(
+            (t for t in self._db.tasks.values() if t.workspace_id == workspace_id),
+            key=lambda t: t.created_at or _EPOCH,
+        ):
+            if task.stage.value == "acquisition" and task.inputs.get("plan_id"):
+                tasks[str(task.inputs["plan_id"])] = task
+        identifiers: dict[UUID, dict[str, str]] = defaultdict(dict)
+        for identifier in self._db.identifiers.values():
+            if identifier.workspace_id == workspace_id and identifier.status == "active":
+                identifiers[identifier.work_id].setdefault(
+                    identifier.scheme.value, identifier.value_normalized
+                )
+        abstracts = {
+            s.work_id
+            for s in self._db.summaries.values()
+            if s.workspace_id == workspace_id and s.has_abstract
+        }
+        files: set[UUID] = set()
+        for asset in self._db.assets.values():
+            if asset.workspace_id != workspace_id or asset.work_id is None:
+                continue
+            if (asset.metadata or {}).get("version") == "abstract":
+                abstracts.add(asset.work_id)
+            else:
+                files.add(asset.work_id)
+        rows: list[PlanReportRow] = []
+        for plan in self._db.plans.values():
+            if plan.workspace_id != workspace_id:
+                continue
+            attempt = latest.get(plan.id)
+            task = tasks.get(str(plan.id))
+            ids = identifiers.get(plan.work_id, {})
+            rows.append(
+                PlanReportRow(
+                    plan_id=plan.id,
+                    work_id=plan.work_id,
+                    status=plan.status,
+                    routes=tuple(route.value for route in plan.route_order),
+                    outcome=attempt.outcome.value if attempt and attempt.outcome else None,
+                    host=attempt.source_host if attempt else None,
+                    note=attempt.note if attempt else None,
+                    connector_id=attempt.connector_id if attempt else None,
+                    worker_version=attempt.worker_version if attempt else None,
+                    attempted_at=attempt.requested_at if attempt else None,
+                    task_state=task.state.value if task else None,
+                    doi=ids.get("doi"),
+                    has_pmid="pmid" in ids,
+                    has_pmcid="pmcid" in ids,
+                    has_abstract=plan.work_id in abstracts,
+                    has_file=plan.work_id in files,
+                )
+            )
+        return rows
 
     async def add_attempt(self, attempt: AcquisitionAttempt) -> None:
         self._db.attempts[attempt.id] = attempt

@@ -23,6 +23,7 @@ from lab_assistant.adapters.connectors.scholarly import (
     UnpaywallResolver,
     _markup_text,
     _openalex_abstract,
+    citation_pdf_url,
 )
 from lab_assistant.config import Settings
 from lab_assistant.contracts.connector import (
@@ -179,6 +180,66 @@ class TestEuropePmcFullText:
         assert raw.content == b"<article/>" and seen == ["application/xml"]
 
 
+class TestEuropePmcFindsThePmcid:
+    """Most papers were found without a PMCID: Europe PMC is asked by DOI or PMID."""
+
+    @staticmethod
+    def _connector(results: list[dict], seen: list[str]) -> EuropePmcConnector:
+        def handle(request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            if request.url.path.endswith("/search"):
+                return httpx.Response(200, json={"resultList": {"result": results}})
+            if request.url.path.endswith("/PMC42/fullTextXML"):
+                return httpx.Response(200, content=b"<article/>")
+            return httpx.Response(404)
+
+        return EuropePmcConnector(
+            request_identity="test", client=httpx.AsyncClient(transport=httpx.MockTransport(handle))
+        )
+
+    async def test_by_doi_with_the_licence_europe_pmc_records(self) -> None:
+        seen: list[str] = []
+        connector = self._connector(
+            [
+                # A preprint of another paper first: only the same DOI counts.
+                {"doi": "10.1101/other", "pmcid": "PMC1", "isOpenAccess": "Y"},
+                {"doi": "10.1000/YEAST", "pmcid": "PMC42", "isOpenAccess": "Y", "license": "cc by"},
+            ],
+            seen,
+        )
+        raw = await connector.acquire(
+            AcquisitionRequest(identifiers=(DOI,), route="open_access_api")
+        )
+        assert raw.content == b"<article/>" and raw.licence_expression == "cc by"
+        assert Identifier(scheme=IdentifierScheme.PMCID, value="PMC42") in raw.embedded_identifiers
+        query = parse_qs(urlparse(seen[0]).query)["query"][0]
+        assert query == 'DOI:"10.1000/yeast"'
+
+    async def test_by_pmid_when_there_is_no_doi(self) -> None:
+        seen: list[str] = []
+        connector = self._connector([{"pmid": "123", "pmcid": "PMC42", "inEPMC": "Y"}], seen)
+        pmid = Identifier(scheme=IdentifierScheme.PMID, value="123")
+        raw = await connector.acquire(
+            AcquisitionRequest(identifiers=(pmid,), route="open_access_api")
+        )
+        assert raw.content == b"<article/>"
+        assert parse_qs(urlparse(seen[0]).query)["query"][0] == "EXT_ID:123 AND SRC:MED"
+
+    async def test_a_paper_europe_pmc_lists_without_open_full_text_is_not_found(self) -> None:
+        connector = self._connector([{"doi": "10.1000/yeast", "pmcid": "PMC42"}], [])
+        with pytest.raises(LabAssistantError) as missing:
+            await connector.acquire(AcquisitionRequest(identifiers=(DOI,), route="open_access_api"))
+        assert missing.value.error_class is ErrorClass.NOT_FOUND
+        assert "no open full text" in missing.value.detail
+
+    async def test_nothing_to_ask_by(self) -> None:
+        with pytest.raises(LabAssistantError) as missing:
+            await self._connector([], []).acquire(
+                AcquisitionRequest(identifiers=(), route="open_access_api")
+            )
+        assert missing.value.error_class is ErrorClass.NOT_FOUND
+
+
 def _unpaywall(routes: dict[str, httpx.Response], seen: list[str]) -> UnpaywallResolver:
     def handle(request: httpx.Request) -> httpx.Response:
         seen.append(str(request.url).split("?")[0])
@@ -295,6 +356,61 @@ class TestUnpaywallFetch:
                 )
             )
         assert refused.value.error_class is ErrorClass.INVALID_CONTENT
+
+
+class TestUnpaywallFollowsWhatPublishersServe:
+    async def test_a_landing_page_naming_its_pdf_is_followed_once(self) -> None:
+        seen: list[str] = []
+        landing = (
+            b'<html><head><meta name="citation_pdf_url" '
+            b'content="/content/pdf/10.1000/yeast.pdf"></head><body>Article</body></html>'
+        )
+        connector = _unpaywall(
+            {
+                "https://link.example/article/10.1000/yeast": httpx.Response(200, content=landing),
+                "https://link.example/content/pdf/10.1000/yeast.pdf": httpx.Response(
+                    200, content=PDF
+                ),
+            },
+            seen,
+        )
+        raw = await connector.acquire(
+            AcquisitionRequest(
+                identifiers=(DOI,),
+                route="open_repository",
+                target_url="https://link.example/article/10.1000/yeast",
+            )
+        )
+        assert raw.content == PDF
+        assert seen[-1] == "https://link.example/content/pdf/10.1000/yeast.pdf"
+
+    async def test_an_http_link_is_asked_over_https(self) -> None:
+        seen: list[str] = []
+        connector = _unpaywall(
+            {"https://repo.example/a.pdf": httpx.Response(200, content=PDF)}, seen
+        )
+        raw = await connector.acquire(
+            AcquisitionRequest(
+                identifiers=(), route="open_repository", target_url="http://repo.example/a.pdf"
+            )
+        )
+        assert raw.content == PDF and all(url.startswith("https://") for url in seen)
+
+    async def test_a_202_challenge_is_a_push_back_not_a_failure(self) -> None:
+        connector = _unpaywall({"https://waf.example/a.pdf": httpx.Response(202, content=b"")}, [])
+        with pytest.raises(LabAssistantError) as pushed:
+            await connector.acquire(
+                AcquisitionRequest(
+                    identifiers=(), route="open_repository", target_url="https://waf.example/a.pdf"
+                )
+            )
+        assert pushed.value.error_class is ErrorClass.RATE_LIMITED
+
+
+def test_a_landing_pages_pdf_link_is_read_from_its_meta_tag() -> None:
+    page = b"<meta content='http://x.example/a.pdf?v=1&amp;dl=1' name='citation_pdf_url'>"
+    assert citation_pdf_url(page, base="https://x.example/") == "https://x.example/a.pdf?v=1&dl=1"
+    assert citation_pdf_url(b"<html>no tag</html>", base="https://x.example/") is None
 
 
 # ── abstracts ──────────────────────────────────────────────────────────────

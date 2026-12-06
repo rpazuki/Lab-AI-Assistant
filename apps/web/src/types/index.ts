@@ -354,6 +354,44 @@ export interface Candidate {
 }
 
 /** The collection before publication, stage by stage (Collection progress). */
+/** One reason papers are in a status: the latest answer their sources gave. */
+export interface FetchReason {
+  /** An acquisition outcome, or "none" when no source was asked. */
+  outcome: string;
+  count: number;
+  /** How many of them the current fetcher asked. */
+  by_current_fetcher: number;
+  hosts: { host: string; count: number }[];
+  /** What the sources said, links and numbers taken out. */
+  notes: { note: string; count: number }[];
+}
+
+export interface FetchStatusReport {
+  status: string;
+  count: number;
+  with_abstract: number;
+  with_file: number;
+  /** Papers with neither a DOI nor a PMID. */
+  no_identifier: number;
+  /** Papers whose only route is a person's upload. */
+  upload_only: number;
+  /** Papers queued or being fetched now. */
+  queued: number;
+  reasons: FetchReason[];
+}
+
+export interface FetchReport {
+  generated_at: string;
+  fetcher_version: string;
+  total: number;
+  ask: { full_text: number; abstract_only: number; nothing: number; in_progress: number };
+  statuses: FetchStatusReport[];
+  planned: { queued: number; stale: number; stale_with_file: number; no_task: number };
+  europe_pmc: { waiting: number; with_pmcid: number; with_doi_or_pmid: number };
+  publishers: { prefix: string; count: number; by_status: Record<string, number> }[];
+  last_attempt_at: string | null;
+}
+
 export interface CollectionProgress {
   funnel: { stage: string; label: string; count: number }[];
   discovery: {

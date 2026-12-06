@@ -389,6 +389,10 @@ class _Lab:
 
 OPEN = (AcquisitionRoute.OPEN_REPOSITORY, AcquisitionRoute.USER_ASSISTED)
 
+#: A plan today's planner makes for a paper with no licence that allows a copy:
+#: Europe PMC (which brings its own licence), then a person's upload.
+UPLOAD_ONLY = (AcquisitionRoute.OPEN_ACCESS_API, AcquisitionRoute.USER_ASSISTED)
+
 
 class TestWhatTheFetchIsTold:
     def test_a_compressed_pdf_hides_its_doi_from_a_byte_search(self) -> None:
@@ -446,8 +450,29 @@ class TestTheIdentityCheck:
             await lab.paper("10.9/short", licence="cc-by-4.0", title="Yarrowia lipids"), OPEN
         )
         result = await lab.fetch(plan)
-        assert result.status is StageStatus.FAILED
-        assert result.error_class is ErrorClass.IDENTITY_MISMATCH
+        # Not the paper, as far as anything shows: a person finds the right copy.
+        assert result.status is StageStatus.AWAITING_USER
+        assert await lab.status(plan) == "assisted"
+        async with lab.harness.context.uow_factory() as uow:
+            [attempt] = await uow.assets.list_attempts(lab.ws, plan_id=plan.id)
+        assert attempt.outcome is AcquisitionOutcome.IDENTITY_MISMATCH
+
+    async def test_a_stored_file_that_is_not_the_paper_does_not_stop_the_routes(self, lab) -> None:
+        """A wrong file left the plan "planned" for good; now the routes look for the right one."""
+        plan = await lab.plan(
+            await lab.paper("10.9/short", licence="cc-by-4.0", title="Yarrowia lipids"), OPEN
+        )
+        await lab.fetch(plan)
+        asked = len(lab.acquirer.requests)
+
+        result = await lab.fetch(plan)
+
+        assert len(lab.acquirer.requests) == asked + 1  # the sources were asked again
+        assert result.status is StageStatus.AWAITING_USER
+        assert result.human_action_required == (
+            "the stored file is not this paper: upload the right one"
+        )
+        assert await lab.status(plan) == "assisted"
 
     async def test_a_file_an_older_rule_rejected_is_checked_again_once(self, lab) -> None:
         """The stored file is read again, not fetched again, and parsing follows."""
@@ -705,18 +730,39 @@ class TestTryingAgain:
 
         queue = FetchQueue(context, lab.harness.orchestrator)
         done = await queue.retry_waiting(lab.actor)
+        # Both are older plans: each is given Europe PMC once, the upload-only one too.
         assert done == {
-            "requeued": 1,
+            "requeued": 2,
             "replanned": 0,
             "licensed_route_added": 0,
-            "kept_for_a_person": 1,
+            "open_access_route_added": 2,
+            "stale_planned": 0,
+            "kept_for_a_person": 0,
             "already_tried": 0,
         }
         async with context.uow_factory() as uow:
             again = await uow.tasks.get(lab.ws, tasks[automatic.id])
             kept = await uow.tasks.get(lab.ws, tasks[upload_only.id])
         assert again.state is TaskState.READY and again.attempt == 0
-        assert kept.state is TaskState.AWAITING_USER
+        assert kept.state is TaskState.READY
+        async with context.uow_factory() as uow:
+            kept.state = TaskState.AWAITING_USER
+            kept.version += 1
+            await uow.tasks.update(kept)
+            await uow.assets.add_attempt(
+                AcquisitionAttempt(
+                    id=context.new_id(),
+                    workspace_id=lab.ws,
+                    acquisition_plan_id=upload_only.id,
+                    manifestation_id=upload_only.manifestation_ids[0],
+                    connector_id="europepmc",
+                    route=AcquisitionRoute.OPEN_ACCESS_API,
+                    outcome=AcquisitionOutcome.NOT_FOUND,
+                    worker_version=FETCHER_VERSION,
+                    requested_at=context.now(),
+                )
+            )
+            await uow.commit()
 
         # The current fetcher tries it, every route fails, and it waits for a person.
         async with context.uow_factory() as uow:
@@ -742,8 +788,10 @@ class TestTryingAgain:
             "requeued": 0,
             "replanned": 0,
             "licensed_route_added": 0,
-            "kept_for_a_person": 1,
-            "already_tried": 1,
+            "open_access_route_added": 0,
+            "stale_planned": 0,
+            "kept_for_a_person": 0,
+            "already_tried": 2,
         }
 
         # But a source that was rate-limiting gave no answer: that paper is tried again.
@@ -764,6 +812,119 @@ class TestTryingAgain:
             )
             await uow.commit()
         assert (await queue.retry_waiting(lab.actor))["requeued"] == 1
+
+
+class TestPlansMarkedForWhatTheyHave:
+    """A fetch that found its file already stored used to leave the plan "planned"."""
+
+    async def test_a_stored_file_marks_its_plan_acquired(self, lab) -> None:
+        plan = await lab.plan(await lab.paper("10.9/licensed", licence="cc-by-4.0"), OPEN)
+        await lab.fetch(plan)
+        async with lab.harness.context.uow_factory() as uow:
+            stored = await uow.assets.get_plan(lab.ws, plan.id)
+            stored.status = "planned"  # as an upload or a ledger import left it
+            await uow.assets.update_plan(stored)
+            await uow.commit()
+        asked = len(lab.acquirer.requests)
+
+        result = await lab.fetch(plan)
+
+        assert result.status is StageStatus.SUCCEEDED_NOOP
+        assert result.metrics["outcome"] == "already_available"
+        assert await lab.status(plan) == "acquired"
+        assert len(lab.acquirer.requests) == asked  # nothing fetched again
+
+    async def test_the_press_asks_again_a_finished_fetch_still_planned(self, lab) -> None:
+        context = lab.harness.context
+        plan = await lab.plan(
+            await lab.paper("10.9/licensed", licence="cc-by-4.0"),
+            (AcquisitionRoute.OPEN_ACCESS_API, *OPEN),
+        )
+        async with context.uow_factory() as uow:
+            task = Task(
+                id=context.new_id(),
+                workspace_id=lab.ws,
+                stage=StageName.ACQUISITION,
+                state=TaskState.SUCCEEDED,
+                input_fingerprint=str(context.new_id()),
+                inputs={"plan_id": str(plan.id)},
+                attempt=1,
+                created_at=context.now(),
+            )
+            await uow.tasks.add(task)
+            await uow.commit()
+
+        counts = await FetchQueue(context, lab.harness.orchestrator).retry_waiting(lab.actor)
+
+        assert counts["stale_planned"] == 1 and counts["requeued"] == 1
+        async with context.uow_factory() as uow:
+            assert (await uow.tasks.get(lab.ws, task.id)).state is TaskState.READY
+
+
+class TestEuropePmcForEveryPaper:
+    async def test_new_plans_ask_the_open_access_api_first(self, lab) -> None:
+        await lab.paper("10.9/unlicensed")
+        await AcquisitionPlanningHandler(lab.harness.context).execute(
+            StageCommand(
+                stage=StageName.ACQUISITION_PLANNING,
+                workspace_id=lab.ws,
+                actor_id=lab.actor.user_id,
+                inputs={},
+            )
+        )
+        async with lab.harness.context.uow_factory() as uow:
+            [plan] = await uow.assets.list_plans(lab.ws)
+        # No licence recorded: no open links, but Europe PMC is asked all the same.
+        assert plan.route_order[0] is AcquisitionRoute.OPEN_ACCESS_API
+        assert AcquisitionRoute.OPEN_REPOSITORY not in plan.route_order
+
+    async def test_an_older_plan_gets_the_route_once(self, lab) -> None:
+        context = lab.harness.context
+        plan = await lab.plan(await lab.paper("10.9/b"), (AcquisitionRoute.USER_ASSISTED,))
+        async with context.uow_factory() as uow:
+            task = Task(
+                id=context.new_id(),
+                workspace_id=lab.ws,
+                stage=StageName.ACQUISITION,
+                state=TaskState.AWAITING_USER,
+                input_fingerprint=str(context.new_id()),
+                inputs={"plan_id": str(plan.id)},
+                attempt=1,
+                created_at=context.now(),
+            )
+            await uow.tasks.add(task)
+            await uow.commit()
+        queue = FetchQueue(context, lab.harness.orchestrator)
+
+        first = await queue.retry_waiting(lab.actor)
+
+        assert first["open_access_route_added"] == 1 and first["requeued"] == 1
+        async with context.uow_factory() as uow:
+            stored = await uow.assets.get_plan(lab.ws, plan.id)
+        assert stored.route_order == (
+            AcquisitionRoute.OPEN_ACCESS_API,
+            AcquisitionRoute.USER_ASSISTED,
+        )
+        # Asked and answered: a second press does not add it again.
+        await lab.fetch(stored)
+        second = await queue.retry_waiting(lab.actor)
+        assert second["open_access_route_added"] == 0
+
+    async def test_the_fetch_report_reads_every_adapter(self, lab) -> None:
+        from lab_assistant.application.fetch_report import FetchReportService
+
+        fetched = await lab.plan(await lab.paper("10.9/licensed", licence="cc-by-4.0"), OPEN)
+        waiting = await lab.plan(await lab.paper("10.9/unlicensed"), OPEN)
+        await lab.fetch(fetched)
+        await lab.fetch(waiting)
+
+        view = await FetchReportService(lab.harness.context).view(lab.actor)
+
+        assert view["total"] == 2
+        by_status = {s["status"]: s for s in view["statuses"]}
+        assert by_status["acquired"]["with_file"] == 1
+        assert by_status["assisted"]["reasons"][0]["count"] == 1
+        assert view["publishers"] == [{"prefix": "10.9", "count": 1, "by_status": {"assisted": 1}}]
 
 
 class TestCollectionProgress:
@@ -816,27 +977,41 @@ class TestReplanningUploadOnly:
             stored.status = "assisted"
             stored.version += 1
             await uow.assets.update_plan(stored)
+            # Europe PMC, the one source its plan asks, had no copy.
+            await uow.assets.add_attempt(
+                AcquisitionAttempt(
+                    id=context.new_id(),
+                    workspace_id=lab.ws,
+                    acquisition_plan_id=plan.id,
+                    manifestation_id=plan.manifestation_ids[0],
+                    connector_id="fake-acquire",
+                    route=AcquisitionRoute.OPEN_ACCESS_API,
+                    outcome=AcquisitionOutcome.NOT_FOUND,
+                    worker_version=FETCHER_VERSION,
+                    requested_at=context.now(),
+                )
+            )
             await uow.commit()
         return task.id
 
     async def test_an_open_licence_found_later_queues_the_paper_again(self, lab) -> None:
         context = lab.harness.context
         work = await lab.paper("10.9/licensed")
-        plan = await lab.plan(work, (AcquisitionRoute.USER_ASSISTED,))
+        plan = await lab.plan(work, UPLOAD_ONLY)
         task_id = await self.waiting(lab, plan)
         queue = FetchQueue(context, lab.harness.orchestrator)
 
         # No licence yet: it stays with a person, and no rights decision is written.
         async with context.uow_factory() as uow:
             before = len(await uow.policies.list_rights_decisions(lab.ws))
-        assert (await queue.retry_waiting(lab.actor))["kept_for_a_person"] == 1
+        assert (await queue.retry_waiting(lab.actor))["already_tried"] == 1
         async with context.uow_factory() as uow:
             assert len(await uow.policies.list_rights_decisions(lab.ws)) == before
 
         # A rerun's source records an open licence for it.
         await lab.learn(work, "10.9/licensed", licence="cc-by-4.0")
         done = await queue.retry_waiting(lab.actor)
-        assert done["replanned"] == 1 and done["requeued"] == 1 and done["kept_for_a_person"] == 0
+        assert done["replanned"] == 1 and done["requeued"] == 1 and done["already_tried"] == 0
         async with context.uow_factory() as uow:
             stored = await uow.assets.get_plan(lab.ws, plan.id)
             task = await uow.tasks.get(lab.ws, task_id)
@@ -852,15 +1027,15 @@ class TestReplanningUploadOnly:
     async def test_a_licence_that_forbids_keeping_a_copy_changes_nothing(self, lab) -> None:
         context = lab.harness.context
         work = await lab.paper("10.9/unlicensed")
-        plan = await lab.plan(work, (AcquisitionRoute.USER_ASSISTED,))
+        plan = await lab.plan(work, UPLOAD_ONLY)
         task_id = await self.waiting(lab, plan)
         await lab.learn(work, "10.9/unlicensed", licence="all-rights-reserved")
         done = await FetchQueue(context, lab.harness.orchestrator).retry_waiting(lab.actor)
-        assert done["replanned"] == 0 and done["kept_for_a_person"] == 1
+        assert done["replanned"] == 0 and done["already_tried"] == 1
         async with context.uow_factory() as uow:
             stored = await uow.assets.get_plan(lab.ws, plan.id)
             task = await uow.tasks.get(lab.ws, task_id)
-        assert stored.route_order == (AcquisitionRoute.USER_ASSISTED,)
+        assert stored.route_order == UPLOAD_ONLY
         assert task.state is TaskState.AWAITING_USER
 
 

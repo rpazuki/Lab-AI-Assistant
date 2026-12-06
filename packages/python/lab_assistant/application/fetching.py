@@ -34,6 +34,16 @@ When the fetcher may archive licensed copies (``licensed_route_available``),
 every waiting paper whose plan lacks the licensed route gets it, before a
 person's upload, and goes back in the queue: a source that serves this network's
 subscription may hold it, and the copy is archived, not used (ADR-0031).
+
+Every plan made before Europe PMC was asked for every paper gets the open-access
+API route, once, and goes back in the queue, archived papers included: Europe PMC
+finds the paper by its DOI or PMID and serves its open full text with the licence
+it is under, which may let a paper with only its abstract, or only a licensed
+copy, into Ask.
+
+A plan still ``planned`` whose fetch has finished is a stale label (a fetch that
+found a file already stored used to leave it so): it goes back in the queue, and
+the fetch marks it for what it finds.
 """
 
 from __future__ import annotations
@@ -48,8 +58,10 @@ from lab_assistant.application.acquisition import (
     AcquisitionService,
     licensed_route_available,
     manifestation_kind,
+    open_access_api_available,
     route_ladder,
     with_licensed_route,
+    with_open_access_route,
 )
 from lab_assistant.application.acquisition import IMPLEMENTATION_VERSION as FETCHER_VERSION
 from lab_assistant.application.context import ActorContext, ServiceContext, resolve_actor
@@ -66,7 +78,7 @@ from lab_assistant.contracts.stage import (
 )
 from lab_assistant.domain.assets import AcquisitionRoute, ManifestationKind
 from lab_assistant.domain.installation import InstallationCapability
-from lab_assistant.domain.states import RightsState, TaskState
+from lab_assistant.domain.states import AcquisitionState, RightsState, TaskState
 from lab_assistant.domain.tasks import Task
 from lab_assistant.domain.workspace import Capability
 from lab_assistant.policy.rights import RightsRequest
@@ -201,11 +213,13 @@ class FetchQueue:
         actor.require(Capability.ACQUIRE)
         context = self._context
         ws = actor.workspace_id
-        #: Plans with no open route: an open licence found since may give them one.
+        #: Plans with no open link route: an open licence found since may give them one.
         no_open: list[tuple[UUID, UUID]] = []
-        requeued = kept = tried = licensed = 0
+        requeued = kept = tried = licensed = open_access = stale = 0
         # Every waiting paper may now be asked on the licensed route, once.
         licensed_route = licensed_route_available(context)
+        # And every plan, on Europe PMC's open-access route, once.
+        open_access_route = open_access_api_available(context)
         after: tuple[datetime, UUID] | None = None
         while True:
             async with context.uow_factory() as uow:
@@ -215,6 +229,7 @@ class FetchQueue:
                         TaskState.AWAITING_USER.value,
                         TaskState.DEAD_LETTER.value,
                         TaskState.FAILED.value,
+                        TaskState.SUCCEEDED.value,
                     ],
                     stage=StageName.ACQUISITION.value,
                     limit=_PAGE,
@@ -224,9 +239,29 @@ class FetchQueue:
                     plan_id = task.inputs.get("plan_id")
                     plan = await uow.assets.get_plan(ws, UUID(str(plan_id))) if plan_id else None
                     if plan is None:
-                        kept += 1
+                        if task.state is not TaskState.SUCCEEDED:
+                            kept += 1
                         continue
-                    if not any(_is_open(route) for route in plan.route_order):
+                    if task.state in _FINISHED and plan.status == AcquisitionState.PLANNED.value:
+                        # Finished, yet still "planned": the fetch is asked again
+                        # and marks the plan for what it finds.
+                        await _requeue(uow, task, plan)
+                        stale += 1
+                        continue
+                    if task.state is TaskState.SUCCEEDED:
+                        # Fetched. Only an archived copy is worth asking about again:
+                        # Europe PMC may hold an open one, which Ask could use.
+                        if plan.status == AcquisitionState.ARCHIVED.value and (
+                            self._open_access_route_added(task, plan, open_access_route)
+                        ):
+                            await _requeue(uow, task, plan, force_plan=False)
+                            open_access += 1
+                        continue
+                    if self._open_access_route_added(task, plan, open_access_route):
+                        await _requeue(uow, task, plan, force_plan=True)
+                        open_access += 1
+                        continue
+                    if AcquisitionRoute.OPEN_REPOSITORY not in plan.route_order:
                         no_open.append((task.id, plan.id))
                         continue
                     if await self._licensed_route_added(uow, task, plan, licensed_route):
@@ -262,7 +297,7 @@ class FetchQueue:
                     await _requeue(uow, task, plan)
                     requeued += 1
                 await uow.commit()
-        requeued += replanned + licensed
+        requeued += replanned + licensed + open_access + stale
         async with context.uow_factory() as uow:
             await uow.audit.append(
                 context.audit.build(
@@ -278,6 +313,8 @@ class FetchQueue:
                         "requeued": requeued,
                         "replanned": replanned,
                         "licensed_route_added": licensed,
+                        "open_access_route_added": open_access,
+                        "stale_planned": stale,
                         "kept_for_a_person": kept,
                         "already_tried": tried,
                     },
@@ -288,9 +325,26 @@ class FetchQueue:
             "requeued": requeued,
             "replanned": replanned,
             "licensed_route_added": licensed,
+            "open_access_route_added": open_access,
+            "stale_planned": stale,
             "kept_for_a_person": kept,
             "already_tried": tried,
         }
+
+    @staticmethod
+    def _open_access_route_added(task: Any, plan: Any, available: bool) -> bool:
+        """Give the plan the open-access API route, once: whether it did.
+
+        The plan is changed in memory; the caller requeues it, which saves it.
+        """
+        del task
+        if not available:
+            return False
+        routes = with_open_access_route(tuple(plan.route_order))
+        if routes == tuple(plan.route_order):
+            return False
+        plan.route_order = routes
+        return True
 
     @staticmethod
     async def _licensed_route_added(uow: Any, task: Any, plan: Any, available: bool) -> bool:
@@ -416,9 +470,8 @@ class FetchQueue:
         return False
 
 
-def _is_open(route: AcquisitionRoute) -> bool:
-    """A route that fetches an open copy: automatic, and not the licensed route."""
-    return route.is_automatic and route is not AcquisitionRoute.LICENSED_TDM
+#: Fetch states that mean the fetch has run to an end.
+_FINISHED = frozenset({TaskState.SUCCEEDED, TaskState.FAILED})
 
 
 async def _settled(uow: Any, ws: UUID, task: Any, plan: Any) -> bool:

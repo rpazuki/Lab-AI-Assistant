@@ -1,9 +1,9 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { ApiError, login, setFirstPassword } from "@/lib/api";
+import { loadPage } from "@/lib/loadPage";
 import { HOME_PATH } from "@/lib/navigation";
 import { resetSidebarGroups } from "@/components/Sidebar";
 import { Alert, Button, Field, Input } from "@/components/ui/primitives";
@@ -24,9 +24,11 @@ const MIN_PASSWORD = 12;
  * browser's history and the web server's access log.
  *
  * `next` is where to go once signed in; the page has already checked it stays in this app.
+ * It is reached with a full page load (`loadPage`): a client transition could
+ * replay a redirect to this page that the router cached while signed out, which
+ * left people on the sign-in form after signing in successfully.
  */
 export function LoginForm({ next = HOME_PATH }: { next?: string }) {
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [choosing, setChoosing] = useState(false);
@@ -38,7 +40,8 @@ export function LoginForm({ next = HOME_PATH }: { next?: string }) {
 
   function arrive() {
     resetSidebarGroups();
-    router.push(next);
+    // The button stays busy until the next page has loaded.
+    loadPage(next);
   }
 
   async function onSubmit(event: React.FormEvent) {
@@ -55,7 +58,6 @@ export function LoginForm({ next = HOME_PATH }: { next?: string }) {
         // The message never says which half was wrong.
         setError(caught instanceof Error ? caught.message : "sign-in failed");
       }
-    } finally {
       setBusy(false);
     }
   }

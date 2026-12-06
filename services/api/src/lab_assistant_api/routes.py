@@ -44,6 +44,7 @@ from lab_assistant.application.collection_progress import CollectionProgressServ
 from lab_assistant.application.datasheets import DatasheetService
 from lab_assistant.application.discovery import DiscoveryService
 from lab_assistant.application.export import ExportService
+from lab_assistant.application.fetch_report import FetchReportService
 from lab_assistant.application.fetching import FetchQueue
 from lab_assistant.application.identity_conflicts import IdentityConflictService
 from lab_assistant.application.invitation_email import InvitationEmailService
@@ -2144,6 +2145,12 @@ class ParseLimitsRequest(BaseModel):
 async def collection_progress(actor: CurrentActor, container: Container) -> dict[str, Any]:
     """How far the collection has got before publication, stage by stage."""
     return await CollectionProgressService(container.context).view(actor)
+
+
+@router.get("/fetch-report")
+async def fetch_report(actor: CurrentActor, container: Container) -> dict[str, Any]:
+    """Every included paper's fetch by status: why each is there, and what would help."""
+    return await FetchReportService(container.context).view(actor)
 
 
 @router.get("/parse-quality-limits")
