@@ -4,7 +4,8 @@
  * The fetch report: where every included paper's fetch stands, and why.
  *
  * One panel per status (fetched, archived, abstract only, waiting for an upload,
- * planned, failed): what the status means and where it leaves the paper in Ask,
+ * planned, failed), each folding to its title bar and remembering it on this
+ * browser: what the status means and where it leaves the paper in Ask,
  * then the latest answers its sources gave, each with the sites that gave it,
  * what they said, and what can be done. Above them, what needs a press of Fetch
  * included papers now; below, the publishers behind the papers still without a
@@ -14,9 +15,10 @@
 import { useCallback, useState } from "react";
 
 import { watchSweep } from "@/components/CollectionsClient";
+import { CollapsiblePanel } from "@/components/ui/CollapsiblePanel";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { LiveStatus } from "@/components/ui/LiveStatus";
-import { Alert, Button, Empty, Panel, StateChip, rowList } from "@/components/ui/primitives";
+import { Alert, Button, Empty, StateChip, rowList } from "@/components/ui/primitives";
 import { SortHeader } from "@/components/ui/table";
 import { fetchIncluded, fetchReport } from "@/lib/api";
 import {
@@ -117,19 +119,19 @@ function StatusPanel({ status, report }: { status: FetchStatusReport; report: Fe
   const title = STATUS_TITLES[status.status] ?? status.status;
   const actions = statusActions(status, report);
   return (
-    <section
-      aria-label={title}
-      className="overflow-hidden rounded-card border border-border bg-surface shadow-card"
-    >
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3">
-        <h2 className="flex items-center gap-2 text-card-title font-semibold text-heading">
-          {title}
+    <CollapsiblePanel
+      title={title}
+      storageKey={`fetch-report.${status.status}`}
+      flush
+      count={
+        <>
           <StateChip state={status.status} kind="acquisition" />
-        </h2>
-        <span className="text-sm tabular-nums text-ink">
-          {n(status.count)} papers · {share(status.count, report.total)}
-        </span>
-      </header>
+          <span className="text-sm tabular-nums text-ink">
+            {n(status.count)} papers · {share(status.count, report.total)}
+          </span>
+        </>
+      }
+    >
       <div className="space-y-2 px-5 py-3 text-sm">
         <p className="text-ink">{describeStatus("acquisition", status.status)}</p>
         <p className="text-muted">{inAsk(status)}</p>
@@ -156,7 +158,7 @@ function StatusPanel({ status, report }: { status: FetchStatusReport; report: Fe
           </ol>
         </div>
       ) : null}
-    </section>
+    </CollapsiblePanel>
   );
 }
 
@@ -280,7 +282,7 @@ export function FetchReportClient() {
         </Alert>
       ) : null}
 
-      <Panel title="What Ask can use">
+      <CollapsiblePanel title="What Ask can use" storageKey="fetch-report.ask">
         <Figures
           items={[
             {
@@ -305,10 +307,13 @@ export function FetchReportClient() {
             },
           ]}
         />
-      </Panel>
+      </CollapsiblePanel>
 
       {needsPress > 0 ? (
-        <Panel title="Worth a press of Fetch included papers">
+        <CollapsiblePanel
+          title="Worth a press of Fetch included papers"
+          storageKey="fetch-report.press"
+        >
           <div className="space-y-3 text-sm">
             <ul className="list-disc space-y-1 pl-5 text-ink">
               {report.planned.stale > 0 ? (
@@ -339,20 +344,23 @@ export function FetchReportClient() {
               </span>
             </div>
           </div>
-        </Panel>
+        </CollapsiblePanel>
       ) : null}
 
       {report.statuses.length === 0 ? (
-        <Panel title="Statuses">
+        <CollapsiblePanel title="Statuses" storageKey="fetch-report.statuses">
           <Empty>No paper is planned for fetching yet: include papers, then fetch them.</Empty>
-        </Panel>
+        </CollapsiblePanel>
       ) : (
         report.statuses.map((status) => (
           <StatusPanel key={status.status} status={status} report={report} />
         ))
       )}
 
-      <Panel title="Publishers of papers still without a full text">
+      <CollapsiblePanel
+        title="Publishers of papers still without a full text"
+        storageKey="fetch-report.publishers"
+      >
         <div className="space-y-2">
           <p className="text-xs text-muted">
             By DOI prefix, for papers that are abstract only, waiting for an upload or archived.
@@ -361,7 +369,7 @@ export function FetchReportClient() {
           </p>
           <Publishers rows={report.publishers} />
         </div>
-      </Panel>
+      </CollapsiblePanel>
     </div>
   );
 }

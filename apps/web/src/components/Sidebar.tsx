@@ -75,18 +75,32 @@ function readOpenGroups(): string[] | null {
  * Styled rather than the browser's `title`, which appears late, cannot be styled and
  * never appears for keyboard focus. It is `aria-hidden`: the control already
  * carries the same name for assistive technology, which must not hear it twice.
+ *
+ * Drawn `fixed`, beside the rail, rather than inside it: the rail scrolls when its
+ * icons are taller than the window, and a scrolling box clips anything absolutely
+ * placed in it. Its height is the control's own, set by `placeTip` on hover or focus.
  */
 function RailTip({ label }: { label: string }) {
   return (
     <span
       aria-hidden
       data-tooltip
-      className="pointer-events-none absolute left-full top-1/2 z-50 ml-3 -translate-y-1/2 whitespace-nowrap rounded-control bg-ink px-2.5 py-1 text-xs font-medium text-on-primary opacity-0 shadow-card transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100"
+      className="pointer-events-none fixed left-16 top-[var(--tip-y,0px)] z-50 ml-3 -translate-y-1/2 whitespace-nowrap rounded-control bg-ink px-2.5 py-1 text-xs font-medium text-on-primary opacity-0 shadow-card transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100"
     >
       {label}
     </span>
   );
 }
+
+/** Puts a rail control's tooltip level with the control, wherever the rail has scrolled. */
+function placeTip(event: { currentTarget: HTMLElement }): void {
+  const box = event.currentTarget.getBoundingClientRect();
+  event.currentTarget.style.setProperty("--tip-y", `${box.top + box.height / 2}px`);
+}
+
+/** Tooltip placement for a rail control; nothing when the bar is open. */
+const tipHandlers = (collapsed: boolean) =>
+  collapsed ? { onMouseEnter: placeTip, onFocus: placeTip } : {};
 
 /**
  * The application sidebar: Flatly's midnight blue, down the left edge.
@@ -96,7 +110,9 @@ function RailTip({ label }: { label: string }) {
  * page is open; opening others is remembered in this browser, and moving to a page
  * in a closed group opens it. The whole bar can be hidden down to a rail of icons
  * with the button at its top, which is the room a long review table or a chart
- * wants; each icon then names itself in a tooltip on hover or focus.
+ * wants; each icon then names itself in a tooltip on hover or focus. Open or a
+ * rail, the bar is exactly the window's height: its links scroll inside it when they
+ * do not fit, so nothing spills below its background as the page scrolls.
  *
  * It asks the API who is signed in on every navigation, so the links follow a
  * sign-in or sign-out without a reload, and offers only the sections the member's
@@ -208,6 +224,7 @@ export function Sidebar() {
           aria-controls="app-sidebar"
           aria-expanded={!collapsed}
           aria-label={collapsed ? "Show navigation" : "Hide navigation"}
+          {...tipHandlers(collapsed)}
           className="group relative rounded-control p-2 text-nav-idle transition-colors hover:bg-nav-hover hover:text-on-primary"
         >
           <Icon name={collapsed ? "expand" : "collapse"} />
@@ -215,10 +232,12 @@ export function Sidebar() {
         </button>
       </div>
 
-      {/* The rail lets tooltips overflow to the right; the open bar scrolls instead. */}
+      {/* Scrolls when the links outgrow the window; min-h-0 lets it shrink to fit. */}
       <nav
         aria-label="Main"
-        className={`flex-1 px-2 py-3 ${collapsed ? "overflow-visible" : "overflow-y-auto"}`}
+        className={`min-h-0 flex-1 overflow-y-auto px-2 py-3 ${
+          collapsed ? "overflow-x-hidden [scrollbar-width:none]" : ""
+        }`}
       >
         {groups.map((group, index) => {
           const open = collapsed || openGroups.includes(group.id);
@@ -252,6 +271,7 @@ export function Sidebar() {
                           href={item.href}
                           aria-current={active ? "page" : undefined}
                           className={itemClass(active)}
+                          {...tipHandlers(collapsed)}
                         >
                           <Icon name={item.icon} />
                           <span className={collapsed ? "sr-only" : ""}>{item.label}</span>
@@ -270,6 +290,7 @@ export function Sidebar() {
             href="/login"
             aria-current={pathname === "/login" ? "page" : undefined}
             className={itemClass(pathname === "/login")}
+            {...tipHandlers(collapsed)}
           >
             <Icon name="sign-in" />
             <span className={collapsed ? "sr-only" : ""}>Sign in</span>
@@ -288,6 +309,7 @@ export function Sidebar() {
           <>
             <div
               tabIndex={collapsed ? 0 : undefined}
+              {...tipHandlers(collapsed)}
               className={`flex items-center gap-3 py-1 text-nav-idle ${
                 collapsed ? "group relative justify-center rounded-control" : "px-3"
               }`}
@@ -314,6 +336,7 @@ export function Sidebar() {
               type="button"
               onClick={signOut}
               className={`${itemClass(false)} w-full`}
+              {...tipHandlers(collapsed)}
             >
               <Icon name="sign-out" />
               <span className={collapsed ? "sr-only" : ""}>Sign out</span>

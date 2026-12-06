@@ -16,6 +16,7 @@ export type NavIcon =
   | "analytics"
   | "collections"
   | "progress"
+  | "fetch-report"
   | "review"
   | "releases"
   | "evaluation"
@@ -72,7 +73,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
       {
         href: "/fetch-report",
         label: "Fetch report",
-        icon: "progress",
+        icon: "fetch-report",
         anyOf: ["manage_scope"],
       },
       { href: "/review", label: "Review", icon: "review", anyOf: ["review_claims", "review_parse"] },

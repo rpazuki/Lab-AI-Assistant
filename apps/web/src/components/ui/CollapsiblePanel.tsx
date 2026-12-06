@@ -24,7 +24,8 @@ function remember(key: string, value: string): void {
 /**
  * A panel that folds away to its title bar, like the navigation sidebar, and
  * remembers being folded on this browser. Folded, its content stays mounted and
- * keeps its page, filters and refresh; it is only hidden.
+ * keeps its page, filters and refresh; it is only hidden. The panel is a region
+ * named by its title, so it can be found by name.
  */
 export function CollapsiblePanel({
   title,
@@ -46,6 +47,7 @@ export function CollapsiblePanel({
   const key = `lab.panel.${storageKey}.collapsed`;
   const [collapsed, setCollapsed] = useState(false);
   const bodyId = useId();
+  const headingId = useId();
   useEffect(() => {
     setCollapsed(remembered(key) === "1");
   }, [key]);
@@ -55,7 +57,10 @@ export function CollapsiblePanel({
     remember(key, next ? "1" : "0");
   }
   return (
-    <section className="overflow-hidden rounded-card border border-border bg-surface shadow-card">
+    <section
+      aria-labelledby={headingId}
+      className="overflow-hidden rounded-card border border-border bg-surface shadow-card"
+    >
       <header
         className={`flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-3 ${
           collapsed ? "" : "border-b border-border"
@@ -74,7 +79,9 @@ export function CollapsiblePanel({
               <Icon name="chevron" />
             </span>
           </button>
-          <h2 className="text-card-title font-semibold text-heading">{title}</h2>
+          <h2 id={headingId} className="text-card-title font-semibold text-heading">
+            {title}
+          </h2>
           {count}
         </div>
         {collapsed ? null : aside}

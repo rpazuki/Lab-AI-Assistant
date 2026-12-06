@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FetchReportClient } from "@/components/FetchReportClient";
 import type { FetchReport } from "@/types";
@@ -95,6 +95,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
 const api = await import("@/lib/api");
 
 describe("FetchReportClient", () => {
+  beforeEach(() => window.localStorage.clear());
+
   it("says, per status, what it means for Ask, why papers are there and what to do", async () => {
     render(<FetchReportClient />);
     const partial = await screen.findByRole("region", { name: "Abstract only" });
@@ -126,5 +128,17 @@ describe("FetchReportClient", () => {
       await screen.findByText(/50 will be asked of Europe PMC by their DOI or PMID/),
     ).toBeInTheDocument();
     expect(screen.getByText(/3 still read "planned" after their fetch had finished/)).toBeInTheDocument();
+  });
+
+  it("folds a status to its title bar and remembers it", async () => {
+    render(<FetchReportClient />);
+    const partial = await screen.findByRole("region", { name: "Abstract only" });
+    const reasons = within(partial).getByRole("list", { name: "Why papers are abstract only" });
+    expect(reasons).toBeVisible();
+    await userEvent.click(within(partial).getByRole("button", { name: "Hide Abstract only" }));
+    expect(reasons).not.toBeVisible();
+    expect(window.localStorage.getItem("lab.panel.fetch-report.partial.collapsed")).toBe("1");
+    await userEvent.click(within(partial).getByRole("button", { name: "Show Abstract only" }));
+    expect(reasons).toBeVisible();
   });
 });
