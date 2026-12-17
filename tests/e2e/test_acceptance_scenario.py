@@ -693,11 +693,15 @@ async def test_full_lifecycle_acceptance_scenario() -> None:
         ReleaseDraftRequest(
             name="rla-corpus",
             semantic_version="1.1.0",
-            scope_version_ids=(approved_scope.id,),
             embedding_profile_ids=("hashing-v1",),
             parent_release_id=release.id,
         ),
     )
+    # Nothing told this draft which collections its papers came from, and it
+    # recorded them anyway, from the papers that went in. Without that a release
+    # is a date and a digest, and the page that lists it cannot say which
+    # literature it covers.
+    assert successor.scope_version_ids == (approved_scope.id,)
     # The published release is untouched by the successor's existence.
     async with context.uow_factory() as uow:
         original = await uow.releases.get(workspace.id, release.id)

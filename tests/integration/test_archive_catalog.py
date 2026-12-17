@@ -217,13 +217,40 @@ class TestValidationNeedsNoDatabase:
         assert report.manifest is not None
         assert report.counts["work"] == 4
 
-    def test_a_release_without_a_scope_version_is_advisory(self, packaged) -> None:
-        """Real of this fixture, and worth saying: a reader can show what was
-        found and not what was looked for. It does not block serving."""
+    def test_a_release_carries_the_collections_it_was_drawn_from(self, packaged) -> None:
+        """What was looked for travels with what was found.
+
+        Nothing told these releases which collections their papers came from;
+        they recorded them from the papers that went in. Without that the
+        snapshot can say a release exists and not which literature it covers.
+        """
         report = validate_snapshot(packaged["directory"])
+        assert report.ok, [finding.detail for finding in report.blocking]
+        assert [f for f in report.findings if f.code == "release_without_scope"] == []
+        rows = _rows(packaged["directory"], "release")
+        assert rows and all(row["scope_version_ids"] for row in rows)
+
+    async def test_a_release_without_a_scope_version_is_advisory(self, packaged, tmp_path) -> None:
+        """A reader can still show what was found, so it does not block serving.
+
+        The condition is built here rather than taken from the fixture. It used
+        to be real of the fixture, which is exactly why that was a poor test: the
+        day releases started recording their collections, the rule stopped being
+        exercised and nothing said so.
+        """
+        harness, workspace = packaged["harness"], packaged["workspace"]
+        async with harness.context.uow_factory() as uow:
+            for release in await uow.releases.list_releases(workspace.id, limit=50):
+                await uow.releases.update(release.model_copy(update={"scope_version_ids": ()}))
+            await uow.commit()
+        build = await packaged["builder"].build(workspace.id, tmp_path / "unscoped")
+        assert build.ok, build.problems
+
+        report = validate_snapshot(tmp_path / "unscoped")
         scope = [f for f in report.findings if f.code == "release_without_scope"]
         assert scope
         assert all(f.severity is Severity.ADVISORY for f in scope)
+        assert report.ok, [finding.detail for finding in report.blocking]
 
     def test_an_edited_manifest_is_caught(self, packaged) -> None:
         path = packaged["directory"] / MANIFEST_NAME

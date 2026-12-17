@@ -23,6 +23,27 @@ import { useLiveRefresh } from "@/lib/useLiveRefresh";
 import { usePager } from "@/lib/usePager";
 import type { Page, Release, ReleaseChangePaper, ReleaseChanges } from "@/types";
 
+/**
+ * Which collections a release covers, in words.
+ *
+ * Every release is called `corpus`, so the row used to read `corpus@2026.12.17`
+ * and leave the reader to guess which literature was in it. The names come from
+ * the server already narrowed to the collections this reader may reach, and
+ * `collections_filtered` says it drew from more than that — said out loud, so a
+ * short list never reads as the whole story.
+ *
+ * "No collection recorded" is not "no collection found these papers": a release
+ * drafted before releases recorded this says nothing either way, and claiming
+ * otherwise would put words in its mouth.
+ */
+function drawnFrom(release: Release): string {
+  const names = release.collections.map((entry) => entry.name).join(", ");
+  if (names && release.collections_filtered) return `From ${names}, and more you can’t read`;
+  if (names) return `From ${names}`;
+  if (release.collections_filtered) return "From collections you can’t read";
+  return "No collection recorded";
+}
+
 /** A release the worker is still validating, indexing or publishing. */
 function inProgress(release: Release): boolean {
   return (
@@ -244,6 +265,7 @@ export function ReleasesClient() {
                     manifest {release.manifest_sha256?.slice(0, 12) ?? "—"}
                   </span>
                 </div>
+                <p className="mt-1 text-xs text-muted">{drawnFrom(release)}</p>
                 {Object.keys(release.gate_results).length > 0 ? (
                   <ul className="mt-2 flex flex-wrap gap-1">
                     {Object.entries(release.gate_results).map(([gate, ok]) => (

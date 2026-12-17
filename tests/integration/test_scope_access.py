@@ -17,6 +17,7 @@ from lab_assistant.application.retrieval import RetrievalService
 from lab_assistant.application.scope_access import (
     ScopeAccessService,
     collection_work_ids,
+    collections_covering,
     reachable_collections,
     reachable_scope_ids,
     reachable_work_ids,
@@ -340,3 +341,59 @@ class TestAskingWithinOneCollection:
                     await _actor(scoped, Role.ADMIN),
                     scoped.harness.context.new_id(),
                 )
+
+
+class TestWhatAReleaseWasDrawnFrom:
+    """Which collections a release records, so its row can name them.
+
+    Every release here is called ``corpus``, so without this a row reads
+    ``corpus@2026.12.17`` and leaves the reader to guess what is in it.
+    """
+
+    async def _covering(self, scoped: DeletionLab, role: Role, work_ids: set) -> list[str]:
+        async with scoped.harness.context.uow_factory() as uow:
+            versions = await collections_covering(
+                uow, scoped.harness.context, await _actor(scoped, role), work_ids
+            )
+        return [version.name for version in versions]
+
+    async def test_it_names_the_collections_whose_papers_went_in(self, scoped: DeletionLab) -> None:
+        """And only those.
+
+        A collection that put nothing in is not merely noise on the row. A
+        collection a release records is one that release holds, and deleting it
+        is then refused (``application/scope_deletion.py``) — so naming one that
+        contributed nothing would quietly take away the right to delete it.
+        """
+        yeasts, bees = await scoped.scope(name="Yeasts"), await scoped.scope(name="Bees")
+        lipids = await scoped.screened("Yarrowia lipid factories")
+        foraging = await scoped.screened("Honeybee foraging range")
+        await scoped.found(await scoped.run(yeasts), lipids)
+        await scoped.found(await scoped.run(bees, query="q-bees"), foraging)
+
+        assert await self._covering(scoped, Role.ADMIN, {lipids, foraging}) == ["Bees", "Yeasts"]
+        assert await self._covering(scoped, Role.ADMIN, {lipids}) == ["Yeasts"]
+
+    async def test_a_release_of_papers_no_collection_found_names_none(
+        self, scoped: DeletionLab
+    ) -> None:
+        """Uploaded by hand, or left behind when a run was deleted: no canopy."""
+        await scoped.scope(name="Yeasts")
+        loose = await scoped.screened("Handed over on a memory stick")
+
+        assert await self._covering(scoped, Role.ADMIN, {loose}) == []
+        assert await self._covering(scoped, Role.ADMIN, set()) == []
+
+    async def test_it_names_no_collection_the_drafter_could_not_reach(
+        self, scoped: DeletionLab
+    ) -> None:
+        """The record never says more than the person assembling it could see."""
+        mine, theirs = await scoped.scope(name="Mine"), await scoped.scope(name="Theirs")
+        seen = await scoped.screened("Yarrowia lipid factories")
+        unseen = await scoped.screened("Something else entirely")
+        await scoped.found(await scoped.run(mine), seen)
+        await scoped.found(await scoped.run(theirs, query="q-other"), unseen)
+        await _grant(scoped, role=Role.RESEARCHER, scope_id=mine.scope_id)
+
+        assert await self._covering(scoped, Role.ADMIN, {seen, unseen}) == ["Mine", "Theirs"]
+        assert await self._covering(scoped, Role.RESEARCHER, {seen, unseen}) == ["Mine"]

@@ -543,6 +543,10 @@ export interface Release {
   gate_results: Record<string, boolean>;
   projection_ready_profiles: string[];
   parent_release_id: string | null;
+  /** The collections it was drawn from, under the names they carry now. */
+  collections: { scope_version_id: string; name: string }[];
+  /** It drew from collections this reader may not reach, so the list is partial. */
+  collections_filtered: boolean;
 }
 
 /** A paper a release adds, changes or drops against the release it follows. */

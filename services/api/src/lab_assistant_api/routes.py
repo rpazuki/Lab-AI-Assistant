@@ -58,7 +58,11 @@ from lab_assistant.application.releases import ReleaseDraftRequest, ReleaseServi
 from lab_assistant.application.retrieval import RetrievalService
 from lab_assistant.application.review import ReviewService
 from lab_assistant.application.review_history import ReviewHistoryService
-from lab_assistant.application.scope_access import ScopeAccessService, reachable_collections
+from lab_assistant.application.scope_access import (
+    ScopeAccessService,
+    reachable_collections,
+    reachable_scope_ids,
+)
 from lab_assistant.application.scope_deletion import ScopeDeletionService
 from lab_assistant.application.scopes import ScopeService
 from lab_assistant.application.screening import ScreeningService
@@ -2856,6 +2860,54 @@ async def draft_release(
     }
 
 
+def _release_collections(
+    scope_version_ids: tuple[UUID, ...],
+    versions: dict[UUID, Any],
+    current_name: dict[UUID, str],
+    allowed: set[UUID] | None,
+) -> tuple[list[dict[str, str]], bool]:
+    """The collections a release was drawn from, as this reader may name them.
+
+    A release says ``corpus@2026.12.17`` and nothing else, which tells nobody
+    which literature it covers. The scope versions it recorded do, so they are
+    read back here by name.
+
+    Under the name it is called **now**, not the one recorded. The recorded
+    version is kept as the id, because that is the record; the name is a label
+    for a person who has to recognise which collection this is, and a steward
+    who renamed one would not recognise the old name — the collections menu in
+    Ask and Search shows the current name for the same reason.
+
+    Only the collections this reader may reach, like ``GET /collections``: a
+    collection someone holds no grant for should not become a name to them by
+    way of a release that happens to list it. ``filtered`` says the release drew
+    from more than they are being shown, so an incomplete list never reads as a
+    complete one.
+    """
+    seen: set[UUID] = set()
+    named: list[dict[str, str]] = []
+    filtered = False
+    for version_id in scope_version_ids:
+        version = versions.get(version_id)
+        if version is None or (allowed is not None and version.scope_id not in allowed):
+            # Either no grant, or the version is gone. Both mean the same thing
+            # to the reader — it drew from more than this — and neither is a
+            # reason to name it.
+            filtered = True
+            continue
+        if version.scope_id in seen:
+            continue
+        seen.add(version.scope_id)
+        named.append(
+            {
+                "scope_version_id": str(version_id),
+                "name": current_name.get(version.scope_id, version.name),
+            }
+        )
+    named.sort(key=lambda entry: (entry["name"].lower(), entry["scope_version_id"]))
+    return named, filtered
+
+
 @router.get("/corpus-releases")
 async def list_releases(
     actor: CurrentActor,
@@ -2863,13 +2915,32 @@ async def list_releases(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     after: Annotated[str | None, Query()] = None,
 ) -> dict[str, Any]:
-    """Releases, newest first, a page at a time; every alias, whichever page."""
+    """Releases, newest first, a page at a time; every alias, whichever page.
+
+    Each one names the collections it was drawn from, so a row says which
+    literature it covers rather than only ``corpus@2026.12.17``.
+    """
     async with container.context.uow_factory() as uow:
         releases = await uow.releases.list_releases(
             actor.workspace_id, limit=limit, before=_history_cursor(after)
         )
         total = await uow.releases.count_releases(actor.workspace_id)
         aliases = await uow.releases.list_aliases(actor.workspace_id)
+        allowed = await reachable_scope_ids(uow, container.context, actor)
+        scope_versions = await uow.configs.list_scope_versions(actor.workspace_id)
+    versions = {version.id: version for version in scope_versions}
+    current_name: dict[UUID, str] = {}
+    newest: dict[UUID, int] = {}
+    for version in scope_versions:
+        if version.scope_id not in newest or version.version > newest[version.scope_id]:
+            newest[version.scope_id] = version.version
+            current_name[version.scope_id] = version.name
+    collections = {
+        release.id: _release_collections(
+            tuple(release.scope_version_ids), versions, current_name, allowed
+        )
+        for release in releases
+    }
     return {
         "total": total,
         "next_cursor": _newest_cursor(releases, limit, lambda r: r.created_at, lambda r: r.id),
@@ -2886,6 +2957,8 @@ async def list_releases(
                 "parent_release_id": (
                     str(release.parent_release_id) if release.parent_release_id else None
                 ),
+                "collections": collections[release.id][0],
+                "collections_filtered": collections[release.id][1],
             }
             for release in releases
         ],

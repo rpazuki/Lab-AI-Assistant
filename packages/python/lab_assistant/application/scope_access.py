@@ -46,6 +46,7 @@ from lab_assistant.domain.workspace import Capability, Role
 __all__ = [
     "ScopeAccessService",
     "collection_work_ids",
+    "collections_covering",
     "reachable_collections",
     "reachable_scope_ids",
     "reachable_work_ids",
@@ -179,6 +180,34 @@ async def collection_work_ids(
     if scope_id not in here or (allowed is not None and scope_id not in allowed):
         raise NotFound(f"no collection {scope_id} you can ask about")
     return await _works_found_by(uow, actor.workspace_id, {scope_id})
+
+
+async def collections_covering(
+    uow: Any, context: ServiceContext, actor: ActorContext, work_ids: set[UUID]
+) -> list[ScopeVersion]:
+    """The collections that found at least one of these papers, newest version of each.
+
+    What a release was drawn from, answered from the papers that are actually in
+    it. Not from a list the caller supplied, which would be a provenance claim
+    nothing checks, and not from every collection the drafter could reach, which
+    would name ones that put no paper in. That difference is not cosmetic: a
+    recorded collection is one a published release now holds, and deleting it is
+    refused (``application/scope_deletion.py``). Naming a collection that
+    contributed nothing would take away the right to delete it for no reason.
+
+    Filtered by what this caller may reach, like :func:`reachable_collections`.
+    A collection they hold no grant for put no paper in this release either —
+    ``draft`` assembles only what the drafter can reach — so leaving it unnamed
+    takes nothing away from the record.
+    """
+    if not work_ids:
+        return []
+    covering: list[ScopeVersion] = []
+    for version in await reachable_collections(uow, context, actor):
+        found = await _works_found_by(uow, actor.workspace_id, {version.scope_id})
+        if found & work_ids:
+            covering.append(version)
+    return covering
 
 
 class ScopeAccessService:

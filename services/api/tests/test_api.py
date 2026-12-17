@@ -23,6 +23,9 @@ from lab_assistant.contracts.policy import (
     ResourceType,
     SubjectType,
 )
+from lab_assistant.domain.release import CorpusRelease
+from lab_assistant.domain.scope import ApprovalState, RelevancePolicy, ScopeVersion
+from lab_assistant.domain.states import ReleaseState
 from lab_assistant.domain.workspace import Capability, Role
 from lab_assistant.testing import build_harness, fake_source, make_actor, record, source_page
 from lab_assistant_api.deps import ApiContainer
@@ -1575,6 +1578,132 @@ class TestOperations:
         response = await api["client"].get("/api/v1/audit-events", headers=_auth(steward))
         blob = json.dumps(response.json())
         assert PASSWORD not in blob
+
+
+class TestReleasesNameTheirCollections:
+    """A release row says which literature it covers, not just a date.
+
+    Every release this app drafts is called ``corpus``, so ``corpus@2026.12.17``
+    on its own tells a reader nothing — which is the confusion this answers.
+    """
+
+    @staticmethod
+    async def _scope(api: dict[str, Any], token: str, name: str) -> tuple[UUID, UUID]:
+        """Create a collection through the API; return its scope and version ids."""
+        created = await api["client"].post(
+            "/api/v1/scopes",
+            headers=_auth(token),
+            json={
+                "name": name,
+                "scientific_objective": "Lipid yields",
+                "intended_uses": ["literature search"],
+                "concepts": ["lipid production"],
+                "connectors": [{"connector_id": "pubmed-fixture", "query": "lipid production"}],
+            },
+        )
+        assert created.status_code == 201
+        listed = await api["client"].get("/api/v1/scopes", headers=_auth(token))
+        entry = next(item for item in listed.json()["items"] if item["name"] == name)
+        return UUID(entry["scope_id"]), UUID(entry["id"])
+
+    @staticmethod
+    async def _release(api: dict[str, Any], scope_version_ids: tuple[UUID, ...]) -> UUID:
+        context = api["harness"].context
+        release = CorpusRelease(
+            id=context.new_id(),
+            workspace_id=api["workspace"].id,
+            name="corpus",
+            semantic_version="1.0.0",
+            status=ReleaseState.DRAFT,
+            scope_version_ids=scope_version_ids,
+            created_at=context.now(),
+        )
+        async with context.uow_factory() as uow:
+            await uow.releases.add(release)
+            await uow.commit()
+        return release.id
+
+    @staticmethod
+    async def _collections(api: dict[str, Any], token: str) -> tuple[list[str], bool]:
+        listed = await api["client"].get("/api/v1/corpus-releases", headers=_auth(token))
+        assert listed.status_code == 200
+        item = listed.json()["items"][0]
+        return [entry["name"] for entry in item["collections"]], item["collections_filtered"]
+
+    async def test_a_release_names_the_collections_it_was_drawn_from(self, api) -> None:
+        steward = await _login(api["client"], "steward@lab.invalid")
+        _scope_id, version_id = await self._scope(api, steward, "Yarrowia lipolytica")
+        await self._release(api, (version_id,))
+
+        assert await self._collections(api, steward) == (["Yarrowia lipolytica"], False)
+
+    async def test_it_calls_a_collection_what_it_is_called_now(self, api) -> None:
+        """A steward who renamed one would not recognise the name it had then.
+
+        The recorded version is still what is returned as the id — that is the
+        record, and it does not move. The name beside it is a label for a person
+        who has to tell one collection from another, so it follows the rename,
+        the way the collections menu in Ask and Search does.
+        """
+        steward = await _login(api["client"], "steward@lab.invalid")
+        scope_id, version_id = await self._scope(api, steward, "Yarrowia")
+        await self._release(api, (version_id,))
+
+        context = api["harness"].context
+        async with context.uow_factory() as uow:
+            await uow.configs.add_scope_version(
+                ScopeVersion(
+                    id=context.new_id(),
+                    workspace_id=api["workspace"].id,
+                    scope_id=scope_id,
+                    version=2,
+                    name="Yarrowia lipolytica",
+                    scientific_objective="Lipid yields",
+                    concepts=("lipid production",),
+                    relevance_policy=RelevancePolicy(),
+                    approval_state=ApprovalState.APPROVED,
+                    created_at=context.now(),
+                    frozen_at=context.now(),
+                )
+            )
+            await uow.commit()
+
+        listed = await api["client"].get("/api/v1/corpus-releases", headers=_auth(steward))
+        assert listed.json()["items"][0]["collections"] == [
+            {"scope_version_id": str(version_id), "name": "Yarrowia lipolytica"}
+        ]
+
+    async def test_it_never_names_a_collection_this_reader_may_not_reach(self, api) -> None:
+        """Releases are listed to every member, collections are not.
+
+        A row that named every collection would hand out, to anyone who opened
+        this page, the names ``/scopes`` is shut to keep. What the reader gets
+        instead is the truth that there were more — never one of them.
+        """
+        steward = await _login(api["client"], "steward@lab.invalid")
+        scope_id, version_id = await self._scope(api, steward, "Confidential partner programme")
+        await self._release(api, (version_id,))
+
+        await api["harness"].accounts.grant(
+            make_actor(
+                user_id=api["steward"].id, workspace_id=api["workspace"].id, role=Role.ADMIN
+            ),
+            subject_type=SubjectType.USER,
+            subject_id=api["researcher"].id,
+            resource_type=ResourceType.SCOPE,
+            resource_id=scope_id,
+            action=PolicyAction.QUERY,
+            effect=Effect.DENY,
+            policy_basis="steward_decision",
+        )
+
+        researcher = await _login(api["client"], "researcher@lab.invalid")
+        assert await self._collections(api, researcher) == ([], True)
+        # And the steward, who may reach it, still reads the name.
+        assert await self._collections(api, steward) == (
+            ["Confidential partner programme"],
+            False,
+        )
 
 
 class TestOpenApi:

@@ -27,7 +27,12 @@ const APPROVED = {
   manifest_sha256: "abcdef0123456789",
   gate_results: { claims_reviewed: true },
   projection_ready_profiles: ["hashing-v1"],
+  collections: [],
+  collections_filtered: false,
 };
+
+const YEASTS = { scope_version_id: "ver-1", name: "Yarrowia lipolytica" };
+const LIPIDS = { scope_version_id: "ver-2", name: "Lipid metabolism" };
 
 describe("ReleasesClient", () => {
   beforeEach(() => {
@@ -181,5 +186,41 @@ describe("ReleasesClient", () => {
     expect(
       await screen.findByText(/Rebuilding the index of corpus@1\.2\.0\. Publish is offered once it passes its check\./),
     ).toBeInTheDocument();
+  });
+
+  it("names the collections a release was drawn from", async () => {
+    vi.mocked(api.listReleases).mockResolvedValue({
+      items: [{ ...APPROVED, collections: [YEASTS, LIPIDS] }],
+      aliases: [],
+      next_cursor: null,
+      total: 1,
+    } as never);
+    render(<ReleasesClient />);
+    // Without this the row is "corpus@1.2.0" and nothing else: every release is
+    // called corpus, so the version is all that tells them apart.
+    expect(
+      await screen.findByText("From Yarrowia lipolytica, Lipid metabolism"),
+    ).toBeInTheDocument();
+  });
+
+  it("says a release drew from collections this reader may not read", async () => {
+    vi.mocked(api.listReleases).mockResolvedValue({
+      items: [{ ...APPROVED, collections: [YEASTS], collections_filtered: true }],
+      aliases: [],
+      next_cursor: null,
+      total: 1,
+    } as never);
+    render(<ReleasesClient />);
+    // A short list that read as the whole list would misdescribe the release.
+    expect(
+      await screen.findByText("From Yarrowia lipolytica, and more you can\u2019t read"),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing was recorded rather than claiming no collection found it", async () => {
+    render(<ReleasesClient />);
+    // A release drafted before releases recorded this says neither; the row
+    // must not put the stronger claim in its mouth.
+    expect(await screen.findByText("No collection recorded")).toBeInTheDocument();
   });
 });

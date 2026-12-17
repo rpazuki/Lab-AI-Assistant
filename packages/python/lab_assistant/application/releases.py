@@ -19,7 +19,7 @@ from lab_assistant.application.abstract_fallback import fallback_enabled
 from lab_assistant.application.context import ActorContext, ServiceContext
 from lab_assistant.application.objects import register_object
 from lab_assistant.application.pagination import collect_pages, every_session
-from lab_assistant.application.scope_access import reachable_work_ids
+from lab_assistant.application.scope_access import collections_covering, reachable_work_ids
 from lab_assistant.contracts.canonical import canonical_json
 from lab_assistant.contracts.errors import (
     NotFound,
@@ -168,6 +168,20 @@ class ReleaseService:
                     )
                 )
 
+            # Which collections this release was drawn from, derived from the
+            # papers that went into it rather than taken on trust from the
+            # caller: `draft` assembles everything the drafter can reach rather
+            # than a chosen subset, so a list sent in with the request would
+            # describe an intention and not the contents. An explicit list is
+            # still honoured, because an archive replay carries the ids the
+            # original release recorded and must reproduce them exactly.
+            scope_version_ids = request.scope_version_ids or tuple(
+                version.id
+                for version in await collections_covering(
+                    uow, context, actor, {record.work_id for record in records}
+                )
+            )
+
             release = CorpusRelease(
                 id=context.new_id(),
                 workspace_id=actor.workspace_id,
@@ -175,7 +189,7 @@ class ReleaseService:
                 semantic_version=request.semantic_version,
                 status=ReleaseState.DRAFT,
                 parent_release_id=request.parent_release_id,
-                scope_version_ids=request.scope_version_ids,
+                scope_version_ids=scope_version_ids,
                 policy_version_id=request.policy_version_id,
                 embedding_profile_ids=request.embedding_profile_ids,
                 created_by=actor.user_id,
@@ -187,7 +201,7 @@ class ReleaseService:
                 name=request.name,
                 semantic_version=request.semantic_version,
                 parent_release_id=request.parent_release_id,
-                scope_version_ids=request.scope_version_ids,
+                scope_version_ids=scope_version_ids,
                 policy_version_id=request.policy_version_id,
                 embedding_profile_ids=request.embedding_profile_ids,
                 items=tuple(records),
