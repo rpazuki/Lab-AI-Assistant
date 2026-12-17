@@ -7,7 +7,12 @@ import type { SearchResult } from "@/types";
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
-  return { ...actual, search: vi.fn(), openSearchPassage: vi.fn() };
+  return {
+    ...actual,
+    search: vi.fn(),
+    openSearchPassage: vi.fn(),
+    listCollections: vi.fn(async () => []),
+  };
 });
 
 const api = await import("@/lib/api");
@@ -41,6 +46,7 @@ describe("SearchClient", () => {
       release_id: "r1",
       release_label: "rla-corpus 1.1.0",
       classification: "evidence",
+      scope_id: null,
       withheld_by_policy: null,
       results_filtered: false,
       results: [RESULT, { ...RESULT, passage: "chunk-2", found_by: ["meaning"], handle: "E1111111111" }],
@@ -69,6 +75,7 @@ describe("SearchClient", () => {
       release_id: "r1",
       release_label: "rla-corpus 1.1.0",
       classification: "evidence",
+      scope_id: null,
       withheld_by_policy: null,
       results_filtered: true,
       results: [RESULT],
@@ -104,6 +111,7 @@ describe("SearchClient", () => {
       release_id: "r1",
       release_label: null,
       classification: "evidence",
+      scope_id: null,
       withheld_by_policy: null,
       results_filtered: false,
       results: [],
@@ -112,6 +120,62 @@ describe("SearchClient", () => {
     await userEvent.type(screen.getByRole("searchbox"), "unobtainium");
     await userEvent.click(screen.getByRole("button", { name: "Search" }));
     expect(await screen.findByText(/No passage matches/)).toBeInTheDocument();
+  });
+
+  it("searches one collection, and says which it searched", async () => {
+    vi.mocked(api.listCollections).mockResolvedValue([
+      { scope_id: "s2", name: "Oleaginous yeasts" },
+      { scope_id: "s1", name: "Yarrowia lipolytica" },
+    ]);
+    vi.mocked(api.search).mockResolvedValue({
+      release_id: "r1",
+      release_label: "rla-corpus 1.1.0",
+      classification: "evidence",
+      scope_id: "s1",
+      withheld_by_policy: null,
+      results_filtered: false,
+      results: [RESULT],
+    });
+    render(<SearchClient />);
+    const menu = await screen.findByRole("combobox", { name: "Collection" });
+    await userEvent.selectOptions(menu, "s1");
+    await userEvent.type(screen.getByRole("searchbox"), "glycerol");
+    await userEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    expect(api.search).toHaveBeenCalledWith("glycerol", 20, { match: "both", scopeId: "s1" });
+    expect(
+      await screen.findByText(/1 passage from 1 paper · in Yarrowia lipolytica/),
+    ).toBeInTheDocument();
+  });
+
+  it("searches everything readable by default, which is wider than any collection", async () => {
+    // Not the same as picking every entry: a paper no collection found belongs
+    // under none of them and is searched all the same.
+    vi.mocked(api.listCollections).mockResolvedValue([{ scope_id: "s1", name: "Yarrowia" }]);
+    vi.mocked(api.search).mockResolvedValue({
+      release_id: "r1",
+      release_label: null,
+      classification: "evidence",
+      scope_id: null,
+      withheld_by_policy: null,
+      results_filtered: false,
+      results: [],
+    });
+    render(<SearchClient />);
+    const menu = await screen.findByRole("combobox", { name: "Collection" });
+    expect(within(menu).getByRole("option", { name: "Everything you can read" })).toBeInTheDocument();
+    await userEvent.type(screen.getByRole("searchbox"), "glycerol");
+    await userEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    expect(api.search).toHaveBeenCalledWith("glycerol", 20, { match: "both", scopeId: undefined });
+  });
+
+  it("offers no collection menu where this member may reach none", async () => {
+    vi.mocked(api.listCollections).mockResolvedValue([]);
+    render(<SearchClient />);
+    await waitFor(() => expect(api.listCollections).toHaveBeenCalled());
+
+    expect(screen.queryByRole("combobox", { name: "Collection" })).toBeNull();
   });
 });
 

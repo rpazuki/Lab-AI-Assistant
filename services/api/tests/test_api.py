@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -747,6 +748,66 @@ class TestSessionsAndAsk:
 
 
 class TestCollections:
+    async def test_the_collections_on_offer_are_only_the_ones_you_may_ask_about(self, api) -> None:
+        """The menu Ask and Search put in front of a member.
+
+        Two different things share a word here, and the point is that they are
+        not one endpoint: ``/collections`` is a name and an id for what you may
+        ask about, open to every asker; ``/scopes`` is what was looked for and
+        how, and needs a curator. A researcher gets the first and not the second,
+        and gets nothing on it until someone grants them a collection.
+        """
+        steward = await _login(api["client"], "steward@lab.invalid")
+        created = await api["client"].post(
+            "/api/v1/scopes",
+            headers=_auth(steward),
+            json={
+                "name": "Yarrowia lipolytica",
+                "scientific_objective": "Lipid yields",
+                "intended_uses": ["literature search"],
+                "concepts": ["lipid production"],
+                "connectors": [{"connector_id": "pubmed-fixture", "query": "lipid production"}],
+            },
+        )
+        assert created.status_code == 201
+
+        listed = await api["client"].get("/api/v1/scopes", headers=_auth(steward))
+        scope_id = listed.json()["items"][0]["scope_id"]
+
+        # This workspace lets its members query it, so the collection is on
+        # everyone's menu to begin with.
+        for token in (steward, await _login(api["client"], "researcher@lab.invalid")):
+            offered = await api["client"].get("/api/v1/collections", headers=_auth(token))
+            assert offered.status_code == 200
+            assert [item["name"] for item in offered.json()["items"]] == ["Yarrowia lipolytica"]
+
+        # Written down about this one person and this one collection, as an admin
+        # does for work held under an agreement.
+        await api["harness"].accounts.grant(
+            make_actor(
+                user_id=api["steward"].id, workspace_id=api["workspace"].id, role=Role.ADMIN
+            ),
+            subject_type=SubjectType.USER,
+            subject_id=api["researcher"].id,
+            resource_type=ResourceType.SCOPE,
+            resource_id=UUID(scope_id),
+            action=PolicyAction.QUERY,
+            effect=Effect.DENY,
+            policy_basis="steward_decision",
+        )
+
+        researcher = await _login(api["client"], "researcher@lab.invalid")
+        theirs = await api["client"].get("/api/v1/collections", headers=_auth(researcher))
+        assert theirs.status_code == 200
+        # Gone from the menu, not merely refused when chosen: a menu that named
+        # it would say the collection is there.
+        assert theirs.json()["items"] == []
+        still = await api["client"].get("/api/v1/collections", headers=_auth(steward))
+        assert [item["name"] for item in still.json()["items"]] == ["Yarrowia lipolytica"]
+
+        refused = await api["client"].get("/api/v1/scopes", headers=_auth(researcher))
+        assert refused.status_code == 403
+
     async def test_a_scope_is_read_by_whoever_builds_collections_and_nobody_else(self, api) -> None:
         """A scope says what was looked *for*; only the corpus says what was found.
 

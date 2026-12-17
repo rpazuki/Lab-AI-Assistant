@@ -13,12 +13,15 @@ import pytest
 from test_bulk_review import lab  # noqa: F401  (the fixture)
 from test_scope_deletion import DeletionLab
 
+from lab_assistant.application.retrieval import RetrievalService
 from lab_assistant.application.scope_access import (
     ScopeAccessService,
+    collection_work_ids,
+    reachable_collections,
     reachable_scope_ids,
     reachable_work_ids,
 )
-from lab_assistant.contracts.errors import PolicyDenied, ValidationFailure
+from lab_assistant.contracts.errors import NotFound, PolicyDenied, ValidationFailure
 from lab_assistant.contracts.policy import (
     Effect,
     GrantSpec,
@@ -237,3 +240,103 @@ class TestHandingOutAccess:
             await service.allow(admin, scope.id, role=Role.RESEARCHER, user_id=admin.user_id)
         with pytest.raises(ValidationFailure):
             await service.allow(admin, scope.id)
+
+
+class TestTheCollectionsOnOffer:
+    """The menu Ask and Search put in front of a member."""
+
+    async def test_it_names_only_the_collections_that_member_may_ask_about(
+        self, scoped: DeletionLab
+    ) -> None:
+        mine = await scoped.scope(name="Yarrowia lipolytica")
+        theirs = await scoped.scope(name="Confidential partner programme")
+        await _grant(scoped, role=Role.RESEARCHER, scope_id=mine.scope_id)
+
+        async def menu(role: Role) -> list[str]:
+            async with scoped.harness.context.uow_factory() as uow:
+                versions = await reachable_collections(
+                    uow, scoped.harness.context, await _actor(scoped, role)
+                )
+            return [version.name for version in versions]
+
+        # Not merely unreadable: a menu that offered it would say it exists.
+        assert await menu(Role.RESEARCHER) == ["Yarrowia lipolytica"]
+        assert await menu(Role.REVIEWER) == []
+        assert await menu(Role.ADMIN) == [theirs.name, mine.name]  # by name, folded
+
+    async def test_a_collection_is_one_entry_however_many_versions_it_has(
+        self, scoped: DeletionLab
+    ) -> None:
+        """And it is called what its newest version calls it."""
+        first = await scoped.scope(name="Yarrowia")
+        await scoped.scope(name="Yarrowia lipolytica", version=2, scope_id=first.scope_id)
+
+        async with scoped.harness.context.uow_factory() as uow:
+            versions = await reachable_collections(
+                uow, scoped.harness.context, await _actor(scoped, Role.ADMIN)
+            )
+
+        assert [(v.scope_id, v.name) for v in versions] == [(first.scope_id, "Yarrowia lipolytica")]
+
+
+class TestAskingWithinOneCollection:
+    """Choosing a collection narrows what is read, and can never widen it."""
+
+    async def _visible(self, scoped: DeletionLab, role: Role, scope_id=None) -> set:
+        allowed, _denied = await RetrievalService(scoped.harness.context).visible_work_ids(
+            await _actor(scoped, role), scope_id=scope_id
+        )
+        return set(allowed)
+
+    async def test_it_keeps_the_answer_to_the_papers_that_collection_found(
+        self, scoped: DeletionLab
+    ) -> None:
+        yeasts, bees = await scoped.scope(name="Yeasts"), await scoped.scope(name="Bees")
+        lipids = await scoped.screened("Yarrowia lipid factories")
+        foraging = await scoped.screened("Honeybee foraging range")
+        await scoped.found(await scoped.run(yeasts), lipids)
+        await scoped.found(await scoped.run(bees, query="q-bees"), foraging)
+
+        assert await self._visible(scoped, Role.ADMIN) == {lipids, foraging}
+        assert await self._visible(scoped, Role.ADMIN, yeasts.scope_id) == {lipids}
+        assert await self._visible(scoped, Role.ADMIN, bees.scope_id) == {foraging}
+
+    async def test_you_may_choose_exactly_what_the_menu_offered(self, scoped: DeletionLab) -> None:
+        """The menu and the filter answer to one rule, so neither can drift.
+
+        A collection on the menu that the filter then refused would read as the
+        app being broken. One the filter accepts that the menu never showed would
+        be access handed out for guessing a uuid — which is the whole of the
+        filter's power to widen, and why it has none.
+        """
+        mine, theirs = await scoped.scope(name="Mine"), await scoped.scope(name="Theirs")
+        seen = await scoped.screened("Yarrowia lipid factories")
+        unseen = await scoped.screened("Something else entirely")
+        await scoped.found(await scoped.run(mine), seen)
+        await scoped.found(await scoped.run(theirs, query="q-other"), unseen)
+        await _grant(scoped, role=Role.RESEARCHER, scope_id=mine.scope_id)
+
+        async with scoped.harness.context.uow_factory() as uow:
+            offered = await reachable_collections(
+                uow, scoped.harness.context, await _actor(scoped, Role.RESEARCHER)
+            )
+        assert [version.scope_id for version in offered] == [mine.scope_id]
+
+        # Every entry on the menu answers…
+        assert await self._visible(scoped, Role.RESEARCHER, mine.scope_id) == {seen}
+        # …and what it left out is refused rather than quietly answered.
+        with pytest.raises(NotFound):
+            await self._visible(scoped, Role.RESEARCHER, theirs.scope_id)
+
+    async def test_an_id_that_names_no_collection_is_refused_the_same_way(
+        self, scoped: DeletionLab
+    ) -> None:
+        """One answer for "not yours" and "not here", so neither tells you which."""
+        async with scoped.harness.context.uow_factory() as uow:
+            with pytest.raises(NotFound):
+                await collection_work_ids(
+                    uow,
+                    scoped.harness.context,
+                    await _actor(scoped, Role.ADMIN),
+                    scoped.harness.context.new_id(),
+                )

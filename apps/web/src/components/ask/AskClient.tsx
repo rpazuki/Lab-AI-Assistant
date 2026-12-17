@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import { Markdown } from "@/components/ask/Markdown";
 import { SessionDrawer } from "@/components/ask/SessionDrawer";
+import { CollectionFilter, useCollections } from "@/components/CollectionFilter";
 import { type ContextState, SourceCard } from "@/components/ask/SourceCard";
 import { Icon } from "@/components/ui/icons";
 import { Alert, Button, Empty, Panel, rowList } from "@/components/ui/primitives";
@@ -43,6 +44,12 @@ interface Turn {
   messageId: string | null;
   releaseId: string | null;
   releaseLabel: string | null;
+  /** The collection this answer was kept to, or null for everything readable. */
+  collection: string | null;
+  /** Whether passages were left out because this member may not read them. */
+  filtered: boolean;
+  /** How many were left out, where this member may be told the number. */
+  withheld: number | null;
   latencyMs: number | null;
   error: string | null;
 }
@@ -77,6 +84,9 @@ function blankTurn(question: string): Turn {
     messageId: null,
     releaseId: null,
     releaseLabel: null,
+    collection: null,
+    filtered: false,
+    withheld: null,
     latencyMs: null,
     error: null,
   };
@@ -121,6 +131,9 @@ export function AskClient({ initialSessionId }: { initialSessionId?: string }) {
   }, []);
   const cards = useRef<Record<string, HTMLLIElement | null>>({});
   const [question, setQuestion] = useState("");
+  const collections = useCollections();
+  /** The collection asked of, or "" for everything this member may read. */
+  const [scopeId, setScopeId] = useState("");
   const [streaming, setStreaming] = useState(false);
   const abort = useRef<AbortController | null>(null);
   //: Read inside the hydration effect, which must not fight an in-flight answer.
@@ -228,6 +241,10 @@ export function AskClient({ initialSessionId }: { initialSessionId?: string }) {
               retrieved: true,
               releaseId: streamed.data.release_id,
               releaseLabel: streamed.data.release_label ?? null,
+              collection:
+                collections.find((one) => one.scope_id === scopeId)?.name ?? null,
+              filtered: streamed.data.results_filtered ?? false,
+              withheld: streamed.data.withheld_by_policy ?? null,
             });
           } else if (streamed.type === "token") {
             setTurns((current) =>
@@ -246,7 +263,7 @@ export function AskClient({ initialSessionId }: { initialSessionId?: string }) {
             update({ error: streamed.data.detail });
           }
         },
-        { signal: abort.current.signal },
+        { signal: abort.current.signal, scopeId: scopeId || undefined },
       );
     } catch (caught) {
       const stopped = caught instanceof DOMException && caught.name === "AbortError";
@@ -406,6 +423,7 @@ export function AskClient({ initialSessionId }: { initialSessionId?: string }) {
             onSubmit={onAsk}
             className="sticky bottom-3 z-10 space-y-2 rounded-card border border-border bg-surface p-3 shadow-card"
           >
+            <CollectionFilter collections={collections} value={scopeId} onChange={setScopeId} />
             <div className="flex items-end gap-2">
               <textarea
                 aria-label="Question"
@@ -499,6 +517,17 @@ export function AskClient({ initialSessionId }: { initialSessionId?: string }) {
                       {option.label}
                     </button>
                   ))}
+                </div>
+              ) : null}
+              {shown?.filtered ? (
+                <div className="px-5 pt-3">
+                  <Alert tone="info" role="status">
+                    Some passages were not read because your access does not include their
+                    papers, so this answer was written without them.
+                    {shown.withheld !== null
+                      ? ` ${shown.withheld} were left out.`
+                      : " Ask an admin if you need them."}
+                  </Alert>
                 </div>
               ) : null}
               {shown?.sources.some((source) => source.abstract_only) ? (
@@ -676,6 +705,7 @@ function TurnCard({
               {turn.sources.length} source{turn.sources.length === 1 ? "" : "s"}
             </button>
           ) : null}
+          {turn.collection ? <span>In {turn.collection}</span> : null}
           {turn.releaseLabel || turn.releaseId ? (
             <span>
               Release{" "}

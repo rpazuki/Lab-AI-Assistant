@@ -22,6 +22,18 @@ export interface Me {
 
 export type InstallationRole = "publisher" | "reader" | "maintenance";
 
+/**
+ * A collection to ask or search within, as `GET /collections` names it.
+ *
+ * Only the collections this member may reach are ever listed, so the menu never
+ * offers one that would be refused. Choosing none is wider than choosing all of
+ * them: a paper no collection found is still answered from.
+ */
+export interface Collection {
+  scope_id: string;
+  name: string;
+}
+
 /** A scope a mirror holds, and whether it serves it. */
 export interface MirrorScope {
   scope_id: string;
@@ -181,6 +193,10 @@ export type AskEvent =
         classification: string;
         sources: SourceBlock[];
         claims: unknown[];
+        /** Whether passages were left out because the asker may not read them. */
+        results_filtered?: boolean;
+        /** How many were, for those who may know; null for everyone else. */
+        withheld_by_policy?: number | null;
       };
     }
   | { type: "token"; data: string }
@@ -1061,6 +1077,8 @@ export interface SearchResult extends SourceBlock {
 export interface SearchResponse {
   release_id: string;
   release_label: string | null;
+  /** The collection the search was kept to, or null when it covered everything. */
+  scope_id: string | null;
   classification: string;
   candidates_considered?: number;
   withheld_by_policy: number | null;

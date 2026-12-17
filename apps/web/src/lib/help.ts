@@ -299,7 +299,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         id: "asking",
         title: "Asking a question",
         about: [
-          "Ask answers questions from the published corpus only: the release currently being served. It first retrieves the passages most relevant to your question, shows them as **Sources** on the right, and then writes an answer that cites them. Each source names its paper (authors, journal, year, and DOI or PubMed links), where in the paper the passage is, and the passage itself.",
+          "Ask answers questions from the published corpus only: the release currently being served. It first retrieves the passages most relevant to your question, shows them as **Sources** on the right, and then writes an answer that cites them. Each source names its paper (authors, journal, year, and DOI or PubMed links), where in the paper the passage is, and the passage itself. **Collection** narrows it to the papers one collection found; it offers only the collections you may read, and *Everything you can read* — the default — is wider than picking every entry, because a paper no collection found belongs under none of them and is still read.",
           "Every citation in the answer is a small number, the number of its source. A citation the system cannot verify is shown as flagged (a **?** for a source it never supplied) rather than hidden, so you always know which claims are backed.",
         ],
         howTos: [
@@ -395,7 +395,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         statuses: ["found_by"],
         title: "Searching the corpus",
         about: [
-          "Search runs the same retrieval as **Ask**, on the same release and with the same access, and stops before an answer is written: the passages are the result. Nothing is sent to a model, nothing is saved, and no token allowance is used.",
+          "Search runs the same retrieval as **Ask**, on the same release and with the same access, and stops before an answer is written: the passages are the result. Nothing is sent to a model, nothing is saved, and no token allowance is used. **Collection** narrows it to the papers one collection found; it offers only the collections you may read, and *Everything you can read* — the default — is wider than picking every entry, because a paper no collection found belongs under none of them and is still read.",
           "A passage is found by its **words** (it holds every word, or each quoted phrase exactly) or by its **meaning** (it is close to the query even in other words), and each result says which. Words of your query are marked in the passage.",
         ],
         howTos: [
@@ -403,6 +403,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
             title: "How to search for passages",
             steps: [
               "Type what you are looking for: words, a \"quoted phrase\", or for alternatives (oleic or linoleic), and -word to leave a word out.",
+              "Narrow to one **Collection** if you want only what that collection found, or leave it on everything you can read.",
               "Choose **Find by**: words and meaning, words only, or meaning only. Choose how many **Passages** to show.",
               "Select **Search**. Each passage shows its paper (authors, journal, year, DOI and PubMed links), its section and page, and how it was found.",
             ],

@@ -84,6 +84,18 @@
             "title": "Question",
             "type": "string"
           },
+          "scope_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Id"
+          },
           "top_k": {
             "anyOf": [
               {
@@ -1470,6 +1482,18 @@
               }
             ],
             "title": "Release Id"
+          },
+          "scope_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Id"
           },
           "top_k": {
             "anyOf": [
@@ -5285,6 +5309,71 @@
           }
         },
         "summary": "Collection Progress"
+      }
+    },
+    "/api/v1/collections": {
+      "get": {
+        "description": "The collections this member may ask about: a name and an id for each.\n\nNot ``GET /scopes``. That one is the curation record and needs a curator;\nthis is the menu Ask and Search put in front of everyone, so it holds only\nwhat a person needs to choose \u2014 and only the collections whose papers this\ncaller may reach, so it never names one they would be refused.\n\nChoosing nothing is wider than choosing every entry here. A paper no\ncollection found \u2014 uploaded by hand, or left behind when a discovery run was\ndeleted \u2014 belongs under none of them and is answered from all the same.",
+        "operationId": "list_collections_api_v1_collections_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Workspace",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Workspace"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Collections Api V1 Collections Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Collections"
       }
     },
     "/api/v1/config": {

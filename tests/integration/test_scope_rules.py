@@ -103,6 +103,7 @@ class ScopeLab(Lab):
         approved: bool = True,
         version: int = 1,
         scope_id: UUID | None = None,
+        name: str = "Yarrowia",
     ) -> ScopeVersion:
         context = self.harness.context
         scope = ScopeVersion(
@@ -110,7 +111,7 @@ class ScopeLab(Lab):
             workspace_id=self.ws,
             scope_id=scope_id or context.new_id(),
             version=version,
-            name="Yarrowia",
+            name=name,
             scientific_objective="Y. lipolytica for bioproduction",
             concepts=concepts,
             exclusion_terms=exclusion_terms,

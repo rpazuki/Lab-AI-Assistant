@@ -65,6 +65,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
       release_label: "rla-corpus 1.1.0",
     })),
     sendFeedback: vi.fn(async () => ({ id: "f1" })),
+    listCollections: vi.fn(async () => []),
     deleteSession: vi.fn(async () => undefined),
     ask: vi.fn(),
   };
@@ -102,6 +103,12 @@ function sourcesEvent(sources: SourceBlock[]) {
       claims: [],
     },
   };
+}
+
+/** A sources event that also says part of the corpus was kept back. */
+function filteredSourcesEvent(sources: SourceBlock[]) {
+  const event = sourcesEvent(sources);
+  return { ...event, data: { ...event.data, results_filtered: true, withheld_by_policy: null } };
 }
 
 function doneEvent(handles: string[], unsupported: string[] = []) {
@@ -448,5 +455,53 @@ describe("AskClient", () => {
     render(<AskClient />);
     expect(await screen.findByText(/You have used your token allowance/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Ask" })).toBeDisabled();
+  });
+  it("asks within one collection, and the answer says which", async () => {
+    vi.mocked(api.listCollections).mockResolvedValue([
+      { scope_id: "s1", name: "Yarrowia lipolytica" },
+      { scope_id: "s2", name: "Oleaginous yeasts" },
+    ]);
+    vi.mocked(api.ask).mockImplementation(async (_session, _question, onEvent) => {
+      onEvent(sourcesEvent([LIPID]));
+      onEvent(doneEvent(["E0123456789"]));
+    });
+
+    render(<AskClient />);
+    await userEvent.selectOptions(
+      await screen.findByRole("combobox", { name: "Collection" }),
+      "s1",
+    );
+    await askQuestion();
+
+    expect(api.ask).toHaveBeenCalledWith(
+      "s1",
+      "What lipid yield was reported?",
+      expect.any(Function),
+      expect.objectContaining({ scopeId: "s1" }),
+    );
+    expect(await screen.findByText("In Yarrowia lipolytica")).toBeInTheDocument();
+  });
+
+  it("says when the answer was written without papers this member may not read", async () => {
+    // Otherwise an answer drawn from part of the corpus reads exactly like one
+    // drawn from all of it, and a thin answer looks like a thin corpus.
+    vi.mocked(api.ask).mockImplementation(async (_session, _question, onEvent) => {
+      onEvent(filteredSourcesEvent([LIPID]));
+    });
+
+    render(<AskClient />);
+    await askQuestion();
+
+    expect(
+      await screen.findByText(/your access does not include their papers/),
+    ).toBeInTheDocument();
+  });
+
+  it("offers no collection menu where this member may reach none", async () => {
+    vi.mocked(api.listCollections).mockResolvedValue([]);
+    render(<AskClient />);
+    await waitFor(() => expect(api.listCollections).toHaveBeenCalled());
+
+    expect(screen.queryByRole("combobox", { name: "Collection" })).toBeNull();
   });
 });

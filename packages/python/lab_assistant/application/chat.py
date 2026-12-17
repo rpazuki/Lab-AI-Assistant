@@ -265,6 +265,7 @@ class ChatService:
         question: str,
         alias: str = "current",
         top_k: int | None = None,
+        scope_id: UUID | None = None,
     ) -> AnswerOutcome:
         """Non-streaming ask. The streaming variant shares this path."""
         context = self._context
@@ -276,6 +277,7 @@ class ChatService:
             release_id=session.pinned_release_id,
             alias=alias,
             top_k=top_k,
+            scope_id=scope_id,
         )
 
         provider = context.require_llm()
@@ -330,6 +332,7 @@ class ChatService:
         question: str,
         alias: str = "current",
         top_k: int | None = None,
+        scope_id: UUID | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Server-sent-event payloads: sources, tokens, then done.
 
@@ -345,6 +348,7 @@ class ChatService:
             release_id=session.pinned_release_id,
             alias=alias,
             top_k=top_k,
+            scope_id=scope_id,
         )
         async with context.uow_factory() as uow:
             release_label = await _release_label(uow, actor.workspace_id, retrieval.plan.release_id)
@@ -356,6 +360,14 @@ class ChatService:
                 "classification": retrieval.plan.classification,
                 "sources": _sources_of(retrieval),
                 "claims": retrieval.claims,
+                # Said here, with the sources, because an answer drawn from part
+                # of the corpus reads exactly like one drawn from all of it. How
+                # much is a steward's number, as it is for Search; that there is
+                # any is everyone's, since it is what sends them to an admin.
+                "results_filtered": retrieval.denied_count > 0,
+                "withheld_by_policy": (
+                    retrieval.denied_count if actor.has(Capability.MANAGE_RELEASE) else None
+                ),
             },
         }
 

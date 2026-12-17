@@ -58,7 +58,7 @@ from lab_assistant.application.releases import ReleaseDraftRequest, ReleaseServi
 from lab_assistant.application.retrieval import RetrievalService
 from lab_assistant.application.review import ReviewService
 from lab_assistant.application.review_history import ReviewHistoryService
-from lab_assistant.application.scope_access import ScopeAccessService
+from lab_assistant.application.scope_access import ScopeAccessService, reachable_collections
 from lab_assistant.application.scope_deletion import ScopeDeletionService
 from lab_assistant.application.scopes import ScopeService
 from lab_assistant.application.screening import ScreeningService
@@ -185,6 +185,11 @@ class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     top_k: int | None = Field(default=None, ge=1, le=50)
     alias: str = "current"
+    #: Answer from one collection only, by its ``scope_id`` from ``GET
+    #: /collections``. Left out, the answer comes from everything the asker may
+    #: reach, which is wider than every collection: a paper no collection found
+    #: belongs to none of them and is still answered from.
+    scope_id: UUID | None = None
 
 
 class EvaluationRunRequest(BaseModel):
@@ -216,6 +221,9 @@ class SearchRequest(BaseModel):
     phrases: bool = True
     #: How passages are found: by their words, by their meaning, or both.
     match: Literal["both", "words", "meaning"] = "both"
+    #: Search one collection only, by its ``scope_id`` from ``GET /collections``.
+    #: Left out, the search covers everything the caller may reach.
+    scope_id: UUID | None = None
 
 
 class PassageRequest(BaseModel):
@@ -898,6 +906,7 @@ async def ask(
                 question=payload.question,
                 alias=payload.alias,
                 top_k=payload.top_k,
+                scope_id=payload.scope_id,
             ):
                 yield _sse(event["type"], event["data"])
         except Exception as exc:  # the client needs a terminal event, not a hang
@@ -979,6 +988,7 @@ async def search(
         top_k=payload.top_k,
         phrases=payload.phrases,
         match=payload.match,
+        scope_id=payload.scope_id,
     )
     async with container.context.uow_factory() as uow:
         label = await _release_label(uow, actor.workspace_id, result.plan.release_id)
@@ -996,6 +1006,9 @@ async def search(
     return {
         "release_id": str(result.plan.release_id),
         "release_label": label,
+        # Echoed back so a result read on its own says what it covered, rather
+        # than leaving a narrowed search looking like a search of everything.
+        "scope_id": str(payload.scope_id) if payload.scope_id else None,
         "classification": result.plan.classification,
         "retrieval_profile_version": result.plan.profile_version,
         "candidates_considered": result.candidate_count,
@@ -1020,6 +1033,28 @@ async def search_context(
     return await RetrievalService(container.context).open_passage(
         actor, chunk_key=payload.passage, release_id=payload.release_id, alias=payload.alias
     )
+
+
+@router.get("/collections")
+async def list_collections(actor: CurrentActor, container: Container) -> dict[str, Any]:
+    """The collections this member may ask about: a name and an id for each.
+
+    Not ``GET /scopes``. That one is the curation record and needs a curator;
+    this is the menu Ask and Search put in front of everyone, so it holds only
+    what a person needs to choose — and only the collections whose papers this
+    caller may reach, so it never names one they would be refused.
+
+    Choosing nothing is wider than choosing every entry here. A paper no
+    collection found — uploaded by hand, or left behind when a discovery run was
+    deleted — belongs under none of them and is answered from all the same.
+    """
+    if not (actor.has(Capability.ASK) or actor.has(Capability.SEARCH)):
+        actor.require(Capability.SEARCH)
+    async with container.context.uow_factory() as uow:
+        versions = await reachable_collections(uow, container.context, actor)
+    return {
+        "items": [{"scope_id": str(version.scope_id), "name": version.name} for version in versions]
+    }
 
 
 # ── collections: scope and discovery ────────────────────────────────────────

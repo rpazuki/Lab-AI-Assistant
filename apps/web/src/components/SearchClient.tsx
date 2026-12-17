@@ -18,6 +18,7 @@
 import { useState } from "react";
 
 import { type ContextState, SourceCard } from "@/components/ask/SourceCard";
+import { CollectionFilter, useCollections } from "@/components/CollectionFilter";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { Alert, Button, Empty, Input, Panel, StateChip, rowList } from "@/components/ui/primitives";
 import { openSearchPassage, search } from "@/lib/api";
@@ -52,6 +53,9 @@ function FoundBy({ result }: { result: SearchResult }) {
 export function SearchClient() {
   const [query, setQuery] = useState("");
   const [match, setMatch] = useState<SearchMatch>("both");
+  const collections = useCollections();
+  /** The collection searched, or "" for everything this member may read. */
+  const [scopeId, setScopeId] = useState("");
   const [size, setSize] = useState<number>(20);
   const [answer, setAnswer] = useState<SearchResponse | null>(null);
   const [searched, setSearched] = useState("");
@@ -66,7 +70,7 @@ export function SearchClient() {
     setBusy(true);
     setError(null);
     try {
-      setAnswer(await search(text, size, { match }));
+      setAnswer(await search(text, size, { match, scopeId: scopeId || undefined }));
       setSearched(text);
       setOpened({});
     } catch (caught) {
@@ -120,6 +124,7 @@ export function SearchClient() {
             that order. or: either side, as in oleic or linoleic. -word: leave out passages with
             that word. Passages close in meaning are found too, unless you keep to words.
           </InfoTip>
+          <CollectionFilter collections={collections} value={scopeId} onChange={setScopeId} />
           <label className="space-y-1.5 text-sm">
             <span className="flex items-center gap-1 font-medium text-ink">Find by</span>
             <select
@@ -180,6 +185,12 @@ export function SearchClient() {
             <span role="status" className="text-xs text-muted">
               {results.length} passage{results.length === 1 ? "" : "s"} from {papers.size} paper
               {papers.size === 1 ? "" : "s"}
+              {answer.scope_id
+                ? ` · in ${
+                    collections.find((one) => one.scope_id === answer.scope_id)?.name ??
+                    "one collection"
+                  }`
+                : ""}
               {answer.release_label ? ` · release ${answer.release_label}` : ""}
             </span>
           }

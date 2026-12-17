@@ -27,7 +27,7 @@ from lab_assistant.application.mirror_access import (
     withheld_work_ids,
 )
 from lab_assistant.application.pagination import iter_pages
-from lab_assistant.application.scope_access import reachable_work_ids
+from lab_assistant.application.scope_access import collection_work_ids, reachable_work_ids
 from lab_assistant.contracts.canonical import sha256_text
 from lab_assistant.contracts.models import EvidenceBlock
 from lab_assistant.contracts.policy import PolicyAction, ResourceRef, ResourceType
@@ -137,7 +137,11 @@ class RetrievalService:
         return "evidence", True, True, False
 
     async def visible_work_ids(
-        self, actor: ActorContext, *, action: PolicyAction = PolicyAction.QUERY
+        self,
+        actor: ActorContext,
+        *,
+        action: PolicyAction = PolicyAction.QUERY,
+        scope_id: UUID | None = None,
     ) -> tuple[list[UUID], int]:
         """Works this caller may query, computed before any scoring.
 
@@ -145,6 +149,14 @@ class RetrievalService:
         would be an access-control filter that silently stops being complete once a
         corpus outgrows it — and it would fail *open* for retrieval (works beyond
         the limit vanish for everyone) while looking like a performance setting.
+
+        ``scope_id`` narrows the answer to one collection, and only to one the
+        caller may reach — an unreachable collection is refused as one that is
+        not there. It can never widen the answer: it is applied on top of the
+        access filter, never instead of it. What it leaves out is not counted as
+        withheld either, because it is the caller's own choice; a filter that
+        reported its own effect as material being kept from someone would be
+        read as an access problem and taken to an admin.
         """
         context = self._context
         policy_input = actor.policy_input(now=context.now())
@@ -154,6 +166,13 @@ class RetrievalService:
             # Which scopes this caller may reach, resolved once. `None` means
             # every one of them, and then no paper is filtered on this account.
             reachable = await reachable_work_ids(uow, context, actor)
+            # The one collection asked for, if any. Resolved here so an
+            # unreachable one is refused before any paper is read.
+            chosen = (
+                None
+                if scope_id is None
+                else await collection_work_ids(uow, context, actor, scope_id)
+            )
             # Papers this mirror stopped serving, for everyone on it. Empty on
             # a publisher, which keeps no such list.
             removed = await withheld_work_ids(
@@ -168,6 +187,12 @@ class RetrievalService:
             now = context.now()
             async for row in iter_pages(page, page_size=_VISIBILITY_PAGE_SIZE):
                 if not row.is_active or row.relevance == RelevanceState.EXCLUDED.value:
+                    continue
+                if chosen is not None and row.work_id not in chosen:
+                    # Outside the collection asked for. Not counted: the caller
+                    # narrowed this themselves, and nothing is being kept from
+                    # them. Checked first, so "withheld" keeps meaning "inside
+                    # what you asked for, and still not yours".
                     continue
                 if _rights_withhold(row, now):
                     # Revoked or lapsed: withheld before scoring, and counted,
@@ -204,12 +229,18 @@ class RetrievalService:
         top_k: int | None = None,
         phrases: bool = False,
         match: str = "both",
+        scope_id: UUID | None = None,
     ) -> RetrievalResult:
         """The passages that answer ``query``, best first, as this caller may see them.
 
         Ask and evaluation use the defaults. Search passes ``phrases`` (quoted
         phrases, or, -word, as in a search box) and may keep to one way of
         finding passages: ``match`` is ``words``, ``meaning`` or ``both``.
+
+        ``scope_id`` keeps the answer to one collection. Leaving it out is wider
+        than naming every collection: a paper no collection found — uploaded by
+        hand, or left behind by a deleted discovery run — belongs to none of
+        them and is still answered from.
         """
         context = self._context
         index = context.require_search_index()
@@ -238,7 +269,7 @@ class RetrievalService:
             release_id=resolved_release,
         )
 
-        allowed_work_ids, denied = await self.visible_work_ids(actor)
+        allowed_work_ids, denied = await self.visible_work_ids(actor, scope_id=scope_id)
         if not allowed_work_ids:
             return RetrievalResult(plan=plan, denied_count=denied)
 

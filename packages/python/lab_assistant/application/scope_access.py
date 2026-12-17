@@ -40,9 +40,16 @@ from lab_assistant.contracts.policy import (
     SubjectType,
 )
 from lab_assistant.domain.installation import InstallationCapability
+from lab_assistant.domain.scope import ScopeVersion
 from lab_assistant.domain.workspace import Capability, Role
 
-__all__ = ["ScopeAccessService", "reachable_scope_ids", "reachable_work_ids"]
+__all__ = [
+    "ScopeAccessService",
+    "collection_work_ids",
+    "reachable_collections",
+    "reachable_scope_ids",
+    "reachable_work_ids",
+]
 
 
 async def reachable_scope_ids(
@@ -87,35 +94,91 @@ async def reachable_scope_ids(
     return None if allowed == all_scope_ids else allowed
 
 
-async def reachable_work_ids(
-    uow: Any, context: ServiceContext, actor: ActorContext
-) -> set[UUID] | None:
-    """Every paper this caller may reach, or ``None`` when that is all of them.
+#: Discovery runs read when working out which papers a scope found. A workspace
+#: with more runs than this would lose the oldest ones' papers: they would become
+#: unreachable for everyone but an admin. That fails closed rather than open, but
+#: silently, and a keyset page belongs here instead — named once, in one place,
+#: rather than written out at each caller.
+_RUNS_READ = 100_000
 
-    A paper found by several scopes is reachable through any one of them, which
-    is what ``works_found_by_runs`` returning both its sets gives: the papers only
-    these runs found, and the papers they share with others.
+
+async def _works_found_by(uow: Any, workspace_id: UUID, scope_ids: set[UUID]) -> set[UUID]:
+    """Every paper some discovery run of these scopes found.
+
+    A paper several of these scopes found is in the answer once, which is what
+    ``works_found_by_runs`` gives when both of its halves are taken together: the
+    papers only these runs found, and the papers they share with others.
     """
-    scope_ids = await reachable_scope_ids(uow, context, actor)
-    if scope_ids is None:
-        return None
     if not scope_ids:
         return set()
-    ws = actor.workspace_id
     versions = {
         version.id
-        for version in await uow.configs.list_scope_versions(ws)
+        for version in await uow.configs.list_scope_versions(workspace_id)
         if version.scope_id in scope_ids
     }
     runs = [
         run
-        for run in await uow.observations.list_runs(ws, limit=100_000)
+        for run in await uow.observations.list_runs(workspace_id, limit=_RUNS_READ)
         if run.scope_version_id in versions
     ]
     if not runs:
         return set()
-    only, shared = await uow.purge.works_found_by_runs(ws, [run.id for run in runs])
+    only, shared = await uow.purge.works_found_by_runs(workspace_id, [run.id for run in runs])
     return only | shared
+
+
+async def reachable_work_ids(
+    uow: Any, context: ServiceContext, actor: ActorContext
+) -> set[UUID] | None:
+    """Every paper this caller may reach, or ``None`` when that is all of them."""
+    scope_ids = await reachable_scope_ids(uow, context, actor)
+    if scope_ids is None:
+        return None
+    return await _works_found_by(uow, actor.workspace_id, scope_ids)
+
+
+async def reachable_collections(
+    uow: Any, context: ServiceContext, actor: ActorContext
+) -> list[ScopeVersion]:
+    """The collections this caller may ask about: the newest version of each, by name.
+
+    One entry per scope rather than per version, because a collection is one
+    thing to a person however many versions it has, and the newest version's name
+    is what it is called now. Sorted by that name: this is read as a menu.
+
+    What it leaves out is every collection the caller holds no grant for, so the
+    menu never names one they could not ask about — which is the whole reason it
+    is not :func:`list_scope_versions` with a filter bolted on at the screen.
+    """
+    allowed = await reachable_scope_ids(uow, context, actor)
+    newest: dict[UUID, ScopeVersion] = {}
+    for version in await uow.configs.list_scope_versions(actor.workspace_id):
+        if allowed is not None and version.scope_id not in allowed:
+            continue
+        known = newest.get(version.scope_id)
+        if known is None or version.version > known.version:
+            newest[version.scope_id] = version
+    return sorted(
+        newest.values(), key=lambda version: (version.name.lower(), str(version.scope_id))
+    )
+
+
+async def collection_work_ids(
+    uow: Any, context: ServiceContext, actor: ActorContext, scope_id: UUID
+) -> set[UUID]:
+    """Every paper one collection found, for a caller who may reach that collection.
+
+    A collection this caller cannot reach is refused as one that is not there.
+    Refusing it as forbidden instead would answer the question the refusal exists
+    to keep: whether a collection with that id is in this workspace at all.
+    """
+    allowed = await reachable_scope_ids(uow, context, actor)
+    here = {
+        version.scope_id for version in await uow.configs.list_scope_versions(actor.workspace_id)
+    }
+    if scope_id not in here or (allowed is not None and scope_id not in allowed):
+        raise NotFound(f"no collection {scope_id} you can ask about")
+    return await _works_found_by(uow, actor.workspace_id, {scope_id})
 
 
 class ScopeAccessService:

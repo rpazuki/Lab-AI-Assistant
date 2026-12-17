@@ -32,6 +32,7 @@ import type {
   CandidateFilters,
   ChatMessage,
   ChatSession,
+  Collection,
   CollectionProgress,
   CorpusStats,
   DiscoveryRun,
@@ -223,12 +224,12 @@ export async function ask(
   sessionId: string,
   question: string,
   onEvent: (event: AskEvent) => void,
-  options: { topK?: number; signal?: AbortSignal } = {},
+  options: { topK?: number; signal?: AbortSignal; scopeId?: string } = {},
 ): Promise<void> {
   const response = await fetch(appPath(`/api/backend/chat/sessions/${sessionId}/messages`), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, top_k: options.topK }),
+    body: JSON.stringify({ question, top_k: options.topK, scope_id: options.scopeId ?? null }),
     signal: options.signal,
   });
   if (!response.ok || !response.body) {
@@ -311,12 +312,28 @@ export const sendFeedback = (
 export const search = (
   query: string,
   topK?: number,
-  options: { match?: SearchMatch } = {},
+  options: { match?: SearchMatch; scopeId?: string } = {},
 ) =>
   request<SearchResponse>("/search", {
     method: "POST",
-    body: JSON.stringify({ query, top_k: topK, phrases: true, match: options.match ?? "both" }),
+    body: JSON.stringify({
+      query,
+      top_k: topK,
+      phrases: true,
+      match: options.match ?? "both",
+      scope_id: options.scopeId ?? null,
+    }),
   });
+
+/**
+ * The collections this member may ask about, by name.
+ *
+ * Not `listScopes`, which is the curation record and needs a curator: this is
+ * the menu Ask and Search offer, and it holds only collections whose papers the
+ * member may reach.
+ */
+export const listCollections = () =>
+  request<{ items: Collection[] }>("/collections").then((body) => body.items);
 
 /** A search result in its paper: its paragraph, and where in the paper it is. */
 export const openSearchPassage = (passage: string, releaseId?: string) =>
