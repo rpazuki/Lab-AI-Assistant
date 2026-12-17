@@ -1418,6 +1418,242 @@ class TestAcquisitionExportOverSql:
         assert sizes == [2, 2, 1]
 
 
+class TestFetchReportDownloadsMatchItsCounts:
+    """Every row of the fetch report downloads exactly the papers it counts.
+
+    The report groups plans by status and by their latest attempt's outcome, and
+    each of its rows is a link to the queue's export under the same two filters.
+    A count and a download that disagree would send someone off to fetch a list
+    that is quietly short, so the two are checked against each other here, over
+    SQL, where the filter is a query rather than a comprehension.
+    """
+
+    async def test_each_status_and_answer_downloads_what_it_counts(self, sql_stack) -> None:
+        from lab_assistant.application.fetch_report import report
+        from lab_assistant.contracts.errors import AcquisitionOutcome
+        from lab_assistant.domain.assets import (
+            AcquisitionAttempt,
+            AcquisitionPlan,
+            AcquisitionRoute,
+        )
+        from lab_assistant.domain.review import WorkSummary
+
+        context, accounts = sql_stack["context"], sql_stack["accounts"]
+        owner = await accounts.create_user(email="r@lab.invalid", password="a-long-passphrase")
+        workspace, _ = await accounts.create_workspace(
+            slug="report-lab", display_name="Report Lab", owner_user_id=owner.id
+        )
+        ws = workspace.id
+
+        #: status, and the outcomes its attempts carry, latest last. ``None`` is an
+        #: attempt written before the source answered, which is where a fetch that
+        #: died mid-flight leaves the plan.
+        fixture = [
+            ("assisted", ()),
+            ("assisted", (None,)),
+            ("assisted", (AcquisitionOutcome.NOT_FOUND,)),
+            ("partial", (AcquisitionOutcome.ENTITLEMENT_REQUIRED, AcquisitionOutcome.NOT_FOUND)),
+            ("partial", (AcquisitionOutcome.NOT_FOUND,)),
+            ("failed", (AcquisitionOutcome.FAILED_PERMANENT,)),
+        ]
+        plans: list[AcquisitionPlan] = []
+        async with context.uow_factory() as uow:
+            for index, (status, outcomes) in enumerate(fixture):
+                work = Work(
+                    id=context.new_id(),
+                    workspace_id=ws,
+                    work_kind=WorkKind.ARTICLE,
+                    relevance=RelevanceState.INCLUDED,
+                    created_at=datetime.now(UTC),
+                )
+                await uow.works.add(work)
+                await uow.works.upsert_summaries(
+                    [WorkSummary(work_id=work.id, workspace_id=ws, title=f"Paper {index}")]
+                )
+                plan = AcquisitionPlan(
+                    id=context.new_id(),
+                    workspace_id=ws,
+                    work_id=work.id,
+                    status=status,
+                    route_order=[AcquisitionRoute.OPEN_ACCESS_API],
+                    created_at=datetime.now(UTC),
+                )
+                await uow.assets.add_plan(plan)
+                plans.append(plan)
+                for number, outcome in enumerate(outcomes, start=1):
+                    await uow.assets.add_attempt(
+                        AcquisitionAttempt(
+                            id=context.new_id(),
+                            workspace_id=ws,
+                            acquisition_plan_id=plan.id,
+                            manifestation_id=None,
+                            connector_id="unpaywall",
+                            route=AcquisitionRoute.OPEN_ACCESS_API,
+                            attempt_number=number,
+                            outcome=outcome,
+                            requested_at=datetime(2026, 1, number, tzinfo=UTC),
+                        )
+                    )
+            await uow.commit()
+
+        async with context.uow_factory() as uow:
+            rows = await uow.assets.plan_report_rows(ws)
+        view = report(rows, now="2026-12-16T00:00:00+00:00")
+        buckets = {
+            (status["status"], reason["outcome"]): reason["count"]
+            for status in view["statuses"]
+            for reason in status["reasons"]
+        }
+        # The fixture must exercise the two ways a plan has no answer, or the
+        # comparison below would hold without proving anything about them.
+        assert buckets[("assisted", "none")] == 2
+        assert buckets[("assisted", "not_found")] == 1
+        assert buckets[("partial", "not_found")] == 2
+        assert buckets[("failed", "failed_permanent")] == 1
+
+        for (status, outcome), count in buckets.items():
+            async with context.uow_factory() as uow:
+                listed = await uow.assets.list_plans(ws, status=status, outcome=outcome)
+                counted = await uow.assets.count_plans(ws, status=status, outcome=outcome)
+            assert len(listed) == counted == count, (status, outcome)
+
+        # By plan, not only by number: the plan whose fetch never answered is in
+        # the download its "no answer" row offers, and in no other.
+        async with context.uow_factory() as uow:
+            unanswered = await uow.assets.list_plans(ws, status="assisted", outcome="none")
+        assert {plan.id for plan in unanswered} == {plans[0].id, plans[1].id}
+
+        # Each status downloads every one of its plans, whatever the answers under it.
+        for status, expected in (("assisted", 3), ("partial", 2), ("failed", 1)):
+            async with context.uow_factory() as uow:
+                listed = await uow.assets.list_plans(ws, status=status)
+            assert (
+                len(listed)
+                == expected
+                == next(s["count"] for s in view["statuses"] if s["status"] == status)
+            )
+
+    async def test_each_figure_downloads_what_it_counts(self, sql_stack) -> None:
+        """The report's other figures, over SQL, through the export that serves them.
+
+        A status and an answer are a search the queue can run. These are not:
+        the report picks each figure out of its own rows with the rule it counted
+        it by, and the export then reads those plans back out of the queue. The
+        report's pass and the queue's pass are different queries over the same
+        database, so a plan that only one of them sees would leave the number
+        right and the download short.
+        """
+        from lab_assistant.application.acquisition_export import AcquisitionExportService
+        from lab_assistant.application.fetch_report import GROUPS, publisher_group, report
+        from lab_assistant.domain.assets import AcquisitionPlan, AcquisitionRoute
+        from lab_assistant.domain.review import WorkSummary
+
+        context, accounts = sql_stack["context"], sql_stack["accounts"]
+        owner = await accounts.create_user(email="f@lab.invalid", password="a-long-passphrase")
+        workspace, _ = await accounts.create_workspace(
+            slug="figure-lab", display_name="Figure Lab", owner_user_id=owner.id
+        )
+        ws = workspace.id
+        actor = make_actor(user_id=owner.id, workspace_id=ws, role=Role.ADMIN)
+
+        #: status, whether an abstract stands in, a DOI, and the fetch task's state.
+        fixture = [
+            ("acquired", True, "10.1007/a", None),
+            ("partial", True, "10.1007/b", None),
+            ("assisted", True, "10.3390/c", None),
+            ("failed", False, "10.3390/d", None),
+            ("unavailable", False, None, None),
+            ("archived", False, "10.1007/e", None),
+            ("planned", False, None, TaskState.READY),
+            ("planned", False, None, TaskState.SUCCEEDED),
+            ("planned", False, None, None),
+        ]
+        async with context.uow_factory() as uow:
+            for index, (status, has_abstract, doi, task_state) in enumerate(fixture):
+                work = Work(
+                    id=context.new_id(),
+                    workspace_id=ws,
+                    work_kind=WorkKind.ARTICLE,
+                    relevance=RelevanceState.INCLUDED,
+                    created_at=datetime.now(UTC),
+                )
+                await uow.works.add(work)
+                await uow.works.upsert_summaries(
+                    [
+                        WorkSummary(
+                            work_id=work.id,
+                            workspace_id=ws,
+                            title=f"Figure paper {index}",
+                            has_abstract=has_abstract,
+                        )
+                    ]
+                )
+                if doi:
+                    await uow.works.add_identifier(
+                        WorkIdentifier(
+                            id=context.new_id(),
+                            workspace_id=ws,
+                            work_id=work.id,
+                            scheme=IdentifierScheme.DOI,
+                            value_normalized=doi,
+                            value_display=doi,
+                        )
+                    )
+                plan = AcquisitionPlan(
+                    id=context.new_id(),
+                    workspace_id=ws,
+                    work_id=work.id,
+                    status=status,
+                    route_order=[AcquisitionRoute.OPEN_ACCESS_API],
+                    created_at=datetime.now(UTC),
+                )
+                await uow.assets.add_plan(plan)
+                if task_state is not None:
+                    await uow.tasks.add(
+                        Task(
+                            id=context.new_id(),
+                            workspace_id=ws,
+                            stage=StageName.ACQUISITION,
+                            state=task_state,
+                            input_fingerprint=str(context.new_id()),
+                            inputs={"plan_id": str(plan.id)},
+                            attempt=1,
+                            created_at=datetime.now(UTC),
+                        )
+                    )
+            await uow.commit()
+
+        async with context.uow_factory() as uow:
+            rows = await uow.assets.plan_report_rows(ws)
+        view = report(rows, now="2026-12-16T00:00:00+00:00")
+        figures = {
+            "ask:full_text": view["ask"]["full_text"],
+            "ask:abstract_only": view["ask"]["abstract_only"],
+            "ask:nothing": view["ask"]["nothing"],
+            "ask:in_progress": view["ask"]["in_progress"],
+            "press:stale": view["planned"]["stale"],
+            "press:no_task": view["planned"]["no_task"],
+            "press:europe_pmc": view["europe_pmc"]["waiting"],
+        }
+        assert set(figures) == set(GROUPS), "a figure with no download, or the other way round"
+        service = AcquisitionExportService(context)
+        for key, count in figures.items():
+            assert count > 0, f"{key} is not exercised by this fixture"
+            downloaded = await service.group_rows(actor, GROUPS[key])
+            # By plan, not only by number: a download of the right size made of
+            # the wrong papers would read as a pass.
+            assert {row["plan_id"] for row in downloaded} == {
+                str(row.plan_id) for row in rows if GROUPS[key].matches(row)
+            }, key
+            assert len(downloaded) == count, key
+
+        for publisher in view["publishers"]:
+            figure = publisher_group(publisher["prefix"])
+            downloaded = await service.group_rows(actor, figure)
+            assert len(downloaded) == publisher["count"] == 2, publisher["prefix"]
+            assert "acquired" not in {row["status"] for row in downloaded}
+
+
 class TestReconciliationOverSql:
     """Reconciling a run large enough to need several batches.
 

@@ -45,6 +45,7 @@ from lab_assistant.application.datasheets import DatasheetService
 from lab_assistant.application.discovery import DiscoveryService
 from lab_assistant.application.export import ExportService
 from lab_assistant.application.fetch_report import FetchReportService
+from lab_assistant.application.fetch_report import group as report_group
 from lab_assistant.application.fetching import FetchQueue
 from lab_assistant.application.identity_conflicts import IdentityConflictService
 from lab_assistant.application.invitation_email import InvitationEmailService
@@ -2220,7 +2221,8 @@ async def list_plans(
         Query(description="words each in the paper's title or one of its identifiers (a DOI)"),
     ] = None,
     outcome: Annotated[
-        str | None, Query(description="the latest attempt's outcome; none for never tried")
+        str | None,
+        Query(description="the latest attempt's outcome; none when none has answered yet"),
     ] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     after: Annotated[UUID | None, Query(description="next_cursor from the previous page")] = None,
@@ -2322,21 +2324,55 @@ async def export_plans(
         Query(description="words each in the paper's title or one of its identifiers (a DOI)"),
     ] = None,
     outcome: Annotated[
-        str | None, Query(description="the latest attempt's outcome; none for never tried")
+        str | None,
+        Query(description="the latest attempt's outcome; none when none has answered yet"),
+    ] = None,
+    group: Annotated[
+        str | None,
+        Query(
+            description="one of the fetch report's own figures instead of a queue search:"
+            " ask:full_text, ask:abstract_only, ask:nothing, ask:in_progress, press:stale,"
+            " press:no_task, press:europe_pmc, or publisher:<DOI prefix>"
+        ),
     ] = None,
 ) -> Response:
     """Every plan the same search finds, with its links, for fetching papers by hand.
 
     ``csv`` is one file; ``zip`` holds CSVs of at most 100 rows each, every one
     with its header, numbered in the queue's order.
+
+    ``status`` and ``outcome`` are the fetch report's two levels: a status is one
+    of its panels, a status with an outcome one of that panel's "why" rows.
+
+    ``group`` is one of that report's other figures, the ones no search of the
+    queue can ask for because they cut across statuses: what Ask can use, what a
+    press of Fetch included papers would move, one publisher's papers still
+    without a full text. A figure is counted and selected by one rule, so it
+    replaces the search rather than narrowing it, and it asks for what the report
+    asks for. The figure, or the status and outcome, go into the filename, so
+    downloads of different rows do not land on top of each other in a folder.
     """
-    rows = await AcquisitionExportService(container.context).rows(
-        actor, status=status, words=tuple((q or "").split()), outcome=outcome, papers=papers
-    )
+    service = AcquisitionExportService(container.context)
     stem = f"acquisition-queue-{container.context.now().date().isoformat()}"
-    if status:
-        # Into a header: only the characters a status is made of.
-        stem += "-" + "".join(c for c in status if c.isalnum() or c == "_")
+    if group is not None:
+        if status or outcome or q or papers != CandidateFilter():
+            raise ValidationFailure(
+                "group is a figure of the fetch report, counted whole: ask for it alone"
+            )
+        figure = report_group(group)
+        if figure is None:
+            raise NotFound(f"the fetch report has no figure {group!r}")
+        rows = await service.group_rows(actor, figure)
+        parts: tuple[str | None, ...] = (figure.stem,)
+    else:
+        rows = await service.rows(
+            actor, status=status, words=tuple((q or "").split()), outcome=outcome, papers=papers
+        )
+        parts = (status, outcome)
+    for part in parts:
+        # Into a header: only the characters a status, an outcome or a figure is made of.
+        if part:
+            stem += "-" + "".join(c for c in part if c.isalnum() or c in "_-.")
     body = rows_csv(rows) if fmt == "csv" else rows_zip(rows, stem)
     return Response(
         content=body,

@@ -1638,27 +1638,34 @@ class _Assets(_Base):
             conditions.append(or_(*either))
         if outcome is not None:
             a = t.acquisition_attempts
+            ranked = (
+                select(
+                    a.c.acquisition_plan_id.label("plan_id"),
+                    a.c.outcome.label("outcome"),
+                    func.row_number()
+                    .over(
+                        partition_by=a.c.acquisition_plan_id,
+                        order_by=(a.c.requested_at.desc(), a.c.attempt_number.desc()),
+                    )
+                    .label("rank"),
+                )
+                .where(a.c.workspace_id == workspace_id)
+                .subquery()
+            )
             if outcome == "none":
+                # "None" is no answer yet, not no attempt: an attempt row is written
+                # before the source replies, so a fetch that died mid-flight leaves
+                # one whose outcome is null. The fetch report counts those under
+                # "none" and so does the in-memory adapter; a filter that only
+                # excluded plans with attempt rows would hand back a short list.
                 conditions.append(
                     p.c.id.not_in(
-                        select(a.c.acquisition_plan_id).where(a.c.workspace_id == workspace_id)
+                        select(ranked.c.plan_id).where(
+                            ranked.c.rank == 1, ranked.c.outcome.is_not(None)
+                        )
                     )
                 )
             else:
-                ranked = (
-                    select(
-                        a.c.acquisition_plan_id.label("plan_id"),
-                        a.c.outcome.label("outcome"),
-                        func.row_number()
-                        .over(
-                            partition_by=a.c.acquisition_plan_id,
-                            order_by=(a.c.requested_at.desc(), a.c.attempt_number.desc()),
-                        )
-                        .label("rank"),
-                    )
-                    .where(a.c.workspace_id == workspace_id)
-                    .subquery()
-                )
                 conditions.append(
                     p.c.id.in_(
                         select(ranked.c.plan_id).where(
@@ -1713,7 +1720,8 @@ class _Assets(_Base):
     async def latest_outcomes(self, workspace_id: UUID, *, status: str) -> dict[str, int]:
         """Plans in ``status`` by the outcome of their latest fetch attempt.
 
-        ``"none"`` counts plans no attempt was made for (an upload-only route).
+        ``"none"`` counts the plans no source has answered: no attempt was made
+        (an upload-only route), or the latest one carries no outcome.
         """
         a, p = t.acquisition_attempts, t.acquisition_plans
         ranked = (

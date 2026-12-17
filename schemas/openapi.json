@@ -1846,7 +1846,7 @@
             }
           },
           {
-            "description": "the latest attempt's outcome; none for never tried",
+            "description": "the latest attempt's outcome; none when none has answered yet",
             "in": "query",
             "name": "outcome",
             "required": false,
@@ -1859,7 +1859,7 @@
                   "type": "null"
                 }
               ],
-              "description": "the latest attempt's outcome; none for never tried",
+              "description": "the latest attempt's outcome; none when none has answered yet",
               "title": "Outcome"
             }
           },
@@ -2164,7 +2164,7 @@
     },
     "/api/v1/acquisition-plans/export.{fmt}": {
       "get": {
-        "description": "Every plan the same search finds, with its links, for fetching papers by hand.\n\n``csv`` is one file; ``zip`` holds CSVs of at most 100 rows each, every one\nwith its header, numbered in the queue's order.",
+        "description": "Every plan the same search finds, with its links, for fetching papers by hand.\n\n``csv`` is one file; ``zip`` holds CSVs of at most 100 rows each, every one\nwith its header, numbered in the queue's order.\n\n``status`` and ``outcome`` are the fetch report's two levels: a status is one\nof its panels, a status with an outcome one of that panel's \"why\" rows.\n\n``group`` is one of that report's other figures, the ones no search of the\nqueue can ask for because they cut across statuses: what Ask can use, what a\npress of Fetch included papers would move, one publisher's papers still\nwithout a full text. A figure is counted and selected by one rule, so it\nreplaces the search rather than narrowing it, and it asks for what the report\nasks for. The figure, or the status and outcome, go into the filename, so\ndownloads of different rows do not land on top of each other in a folder.",
         "operationId": "export_plans_api_v1_acquisition_plans_export__fmt__get",
         "parameters": [
           {
@@ -2215,7 +2215,7 @@
             }
           },
           {
-            "description": "the latest attempt's outcome; none for never tried",
+            "description": "the latest attempt's outcome; none when none has answered yet",
             "in": "query",
             "name": "outcome",
             "required": false,
@@ -2228,8 +2228,26 @@
                   "type": "null"
                 }
               ],
-              "description": "the latest attempt's outcome; none for never tried",
+              "description": "the latest attempt's outcome; none when none has answered yet",
               "title": "Outcome"
+            }
+          },
+          {
+            "description": "one of the fetch report's own figures instead of a queue search: ask:full_text, ask:abstract_only, ask:nothing, ask:in_progress, press:stale, press:no_task, press:europe_pmc, or publisher:<DOI prefix>",
+            "in": "query",
+            "name": "group",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "one of the fetch report's own figures instead of a queue search: ask:full_text, ask:abstract_only, ask:nothing, ask:in_progress, press:stale, press:no_task, press:europe_pmc, or publisher:<DOI prefix>",
+              "title": "Group"
             }
           },
           {

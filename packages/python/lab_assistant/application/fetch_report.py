@@ -10,6 +10,13 @@ PMC has not been asked about by the current fetcher, and, for papers still
 without a full text, the publishers behind them by DOI prefix, which is where
 uploads or another licensed source would help most.
 
+Every number here is also a group of papers that can be taken away as a
+spreadsheet. :class:`ReportGroup` names each figure the page shows and holds the
+rule behind it, and :func:`report` counts with that same rule, so a figure and
+its download are the same papers rather than two definitions kept in step by
+hand. The statuses that have a panel of their own need no group: the queue's own
+``status`` and ``outcome`` filters say exactly what those panels count.
+
 Every number is counted over the whole workspace each time the page loads.
 Nothing here changes anything.
 """
@@ -18,6 +25,8 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from lab_assistant.application.acquisition import IMPLEMENTATION_VERSION as FETCHER_VERSION
@@ -27,7 +36,17 @@ from lab_assistant.domain.assets import AcquisitionRoute
 from lab_assistant.domain.states import AcquisitionState, TaskState
 from lab_assistant.domain.workspace import Capability
 
-__all__ = ["FetchReportService", "note_pattern"]
+__all__ = [
+    "GROUPS",
+    "ORDER",
+    "FetchReportService",
+    "ReportGroup",
+    "doi_prefix",
+    "europe_pmc_waiting",
+    "group",
+    "note_pattern",
+    "status_order",
+]
 
 #: The order statuses are reported in: usable first, then what needs work.
 ORDER = (
@@ -51,6 +70,11 @@ _WITHOUT_FULL_TEXT = frozenset(
         AcquisitionState.FAILED.value,
     }
 )
+
+#: Statuses in which Ask has no full text and is not waiting for one either: every
+#: status but ``acquired`` (which has the full text) and ``planned`` (still being
+#: tried, so not yet an answer). A paper here is read as an abstract, or not at all.
+_ASK_REST = frozenset(ORDER) - {AcquisitionState.ACQUIRED.value, AcquisitionState.PLANNED.value}
 
 #: Task states in which the fetch is queued or running (a deferred one is ready, later).
 _QUEUED = frozenset({TaskState.PENDING.value, TaskState.READY.value, TaskState.LEASED.value})
@@ -85,8 +109,116 @@ def doi_prefix(doi: str | None) -> str | None:
     return doi.split("/", 1)[0]
 
 
+def status_order(status: str) -> tuple[int, str]:
+    """Where a status sorts: :data:`ORDER`, then by name for anything not in it."""
+    return (ORDER.index(status) if status in ORDER else len(ORDER), status)
+
+
 def _top(counter: Counter[str], n: int, key: str) -> list[dict[str, Any]]:
     return [{key: value, "count": count} for value, count in counter.most_common(n)]
+
+
+def europe_pmc_waiting(row: PlanReportRow) -> bool:
+    """Not yet asked of Europe PMC by DOI or PMID: the next press of Fetch will ask."""
+    return (
+        row.status in _WITHOUT_FULL_TEXT
+        and row.task_state not in _QUEUED
+        and (
+            AcquisitionRoute.OPEN_ACCESS_API.value not in row.routes
+            or row.worker_version != FETCHER_VERSION
+        )
+    )
+
+
+@dataclass(frozen=True)
+class ReportGroup:
+    """One figure on the report: the rule behind it, and what to call its download.
+
+    The figures that cut across statuses — what Ask can use, what a press of Fetch
+    would move, a publisher's papers still without a full text — cannot be asked
+    for as a queue search: a search takes one status and no DOI prefix. So the
+    rule lives here instead, and :func:`report` counts with it, which is what
+    makes a figure and the spreadsheet behind it the same papers. Two rules, one
+    counting and one selecting, would be free to drift, and the download that
+    drifted would be short without saying so.
+
+    ``statuses`` holds every status a matching plan can be in. It changes no
+    answer; it is what lets a download read those statuses out of the queue
+    rather than every plan in the workspace.
+    """
+
+    #: What a download asks for: ``ask:nothing``, ``publisher:10.1007``.
+    key: str
+    #: The filename part, so two downloads do not land on each other in a folder.
+    stem: str
+    statuses: frozenset[str]
+    matches: Callable[[PlanReportRow], bool]
+
+
+def _group(
+    key: str, statuses: frozenset[str], matches: Callable[[PlanReportRow], bool]
+) -> ReportGroup:
+    return ReportGroup(key=key, stem=key.replace(":", "-"), statuses=statuses, matches=matches)
+
+
+_ACQUIRED = frozenset({AcquisitionState.ACQUIRED.value})
+_PLANNED = frozenset({AcquisitionState.PLANNED.value})
+
+#: Every figure the report shows that is not a status panel, by the name its
+#: download asks for. A publisher is not here: it is one group per DOI prefix,
+#: built by :func:`publisher_group`.
+GROUPS: dict[str, ReportGroup] = {
+    g.key: g
+    for g in (
+        _group("ask:full_text", _ACQUIRED, lambda r: r.status in _ACQUIRED),
+        _group("ask:abstract_only", _ASK_REST, lambda r: r.status in _ASK_REST and r.has_abstract),
+        _group("ask:nothing", _ASK_REST, lambda r: r.status in _ASK_REST and not r.has_abstract),
+        _group("ask:in_progress", _PLANNED, lambda r: r.status in _PLANNED),
+        _group(
+            "press:stale",
+            _PLANNED,
+            lambda r: r.status in _PLANNED and r.task_state in _FINISHED,
+        ),
+        _group(
+            "press:no_task",
+            _PLANNED,
+            lambda r: r.status in _PLANNED and r.task_state is None,
+        ),
+        _group("press:europe_pmc", _WITHOUT_FULL_TEXT, europe_pmc_waiting),
+    )
+}
+
+_PUBLISHER = "publisher:"
+#: A DOI registrant prefix as :func:`doi_prefix` hands one back, and no more than
+#: that: a download names its group in a filename, so nothing that is not a prefix
+#: is accepted as one.
+_PREFIX = re.compile(r"10\.[A-Za-z0-9._-]{1,32}")
+
+
+def publisher_group(prefix: str) -> ReportGroup | None:
+    """The papers still without a full text whose DOI is registered to ``prefix``."""
+    if not _PREFIX.fullmatch(prefix):
+        return None
+    return _group(
+        f"{_PUBLISHER}{prefix}",
+        _WITHOUT_FULL_TEXT,
+        lambda r: r.status in _WITHOUT_FULL_TEXT and doi_prefix(r.doi) == prefix,
+    )
+
+
+def group(key: str) -> ReportGroup | None:
+    """The figure ``key`` names, or ``None`` when nothing on the report is called that."""
+    if found := GROUPS.get(key):
+        return found
+    if key.startswith(_PUBLISHER):
+        return publisher_group(key[len(_PUBLISHER) :])
+    return None
+
+
+def _count(rows: Iterable[PlanReportRow], key: str) -> int:
+    """How many papers a figure counts, by the rule its download selects with."""
+    matches = GROUPS[key].matches
+    return sum(1 for row in rows if matches(row))
 
 
 class FetchReportService:
@@ -106,7 +238,7 @@ def report(rows: list[PlanReportRow], *, now: str) -> dict[str, Any]:
     for row in rows:
         by_status[row.status].append(row)
     statuses = []
-    for status in sorted(by_status, key=lambda s: (ORDER.index(s) if s in ORDER else 99, s)):
+    for status in sorted(by_status, key=status_order):
         plans = by_status[status]
         reasons: dict[str, dict[str, Any]] = {}
         hosts: dict[str, Counter[str]] = defaultdict(Counter)
@@ -155,48 +287,25 @@ def report(rows: list[PlanReportRow], *, now: str) -> dict[str, Any]:
         key=lambda r: (-r["count"], r["prefix"]),
     )[:PUBLISHERS]
 
-    def europe_pmc_waiting(row: PlanReportRow) -> bool:
-        """Not yet asked of Europe PMC by DOI or PMID: the next press will ask."""
-        return (
-            row.status in _WITHOUT_FULL_TEXT
-            and row.task_state not in _QUEUED
-            and (
-                AcquisitionRoute.OPEN_ACCESS_API.value not in row.routes
-                or row.worker_version != FETCHER_VERSION
-            )
-        )
-
     return {
         "generated_at": now,
         "fetcher_version": FETCHER_VERSION,
         "total": len(rows),
         "ask": {
-            "full_text": len(by_status.get(AcquisitionState.ACQUIRED.value, [])),
-            "abstract_only": sum(
-                1
-                for r in rows
-                if r.status != AcquisitionState.ACQUIRED.value
-                and r.has_abstract
-                and r.status != AcquisitionState.PLANNED.value
-            ),
-            "nothing": sum(
-                1
-                for r in rows
-                if r.status != AcquisitionState.ACQUIRED.value
-                and not r.has_abstract
-                and r.status != AcquisitionState.PLANNED.value
-            ),
-            "in_progress": len(planned),
+            "full_text": _count(rows, "ask:full_text"),
+            "abstract_only": _count(rows, "ask:abstract_only"),
+            "nothing": _count(rows, "ask:nothing"),
+            "in_progress": _count(rows, "ask:in_progress"),
         },
         "statuses": statuses,
         "planned": {
             "queued": sum(1 for r in planned if r.task_state in _QUEUED),
-            "stale": sum(1 for r in planned if r.task_state in _FINISHED),
+            "stale": _count(rows, "press:stale"),
             "stale_with_file": sum(1 for r in planned if r.task_state in _FINISHED and r.has_file),
-            "no_task": sum(1 for r in planned if r.task_state is None),
+            "no_task": _count(rows, "press:no_task"),
         },
         "europe_pmc": {
-            "waiting": sum(1 for r in rows if europe_pmc_waiting(r)),
+            "waiting": _count(rows, "press:europe_pmc"),
             "with_pmcid": sum(1 for r in without_full_text if r.has_pmcid),
             "with_doi_or_pmid": sum(1 for r in without_full_text if r.doi or r.has_pmid),
         },

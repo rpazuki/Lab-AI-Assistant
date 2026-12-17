@@ -919,6 +919,38 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
           },
         ],
       },
+      {
+        id: "downloads",
+        title: "Downloading the papers behind a count",
+        about: [
+          "Every count on this page downloads as a spreadsheet, the same export the queue on **Collections** offers. A status panel takes every paper in that status, and a **why** row inside it takes the papers in that status whose sources last gave that answer. The figures that cut across statuses take theirs too: each tile under **What Ask can use**, each line under **Worth a press of Fetch included papers**, and each publisher's row. Every one covers the whole workspace, not the part of the panel you can see.",
+          "Each row carries the paper's DOI, PubMed and PubMed Central links, where the last fetch looked, and its **plan id**, so a copy found by hand is uploaded against the right paper. **One CSV** is the whole group in one file; **A zip of CSVs, 100 papers each** splits it into numbered files, to share out or work through a batch at a time.",
+        ],
+        howTos: [
+          {
+            title: "How to share out the fetching left to do by hand",
+            needs: STEWARD,
+            steps: [
+              "Open the panel whose papers you want, for example **Waiting for an upload** — or one **why** row inside it, such as the papers whose publisher forbids automated downloads.",
+              "Select **One CSV** for the whole group, or **A zip of CSVs, 100 papers each** to give one file to each person.",
+              "Work from the links in each row: the DOI, PubMed and PubMed Central columns open the paper where a copy might be.",
+              "Upload what you find with **Import many PDFs at once** on **Collections**: it matches each file to its paper, and the **plan id** column says which paper a row is for.",
+            ],
+            note: "A download is taken as the page last counted it. Press Fetch included papers first if the counts are stale, and download once it has settled.",
+          },
+          {
+            title: "How to ask a library or a publisher for what is still missing",
+            needs: STEWARD,
+            steps: [
+              "Open **Publishers of papers still without a full text**: each row is one publisher, by the DOI prefix its papers are registered under, and counts only the papers that still have no full text.",
+              "Download the row for the publisher you are approaching. The papers already fetched from them are not in it, so the list is only what you still need.",
+              "Send it to your library as the request, or use it against a subscription you already hold; a licensed copy is archived and never goes into Ask.",
+              "For the whole picture instead of one publisher, download **Nothing** under **What Ask can use**: those are the papers with no full text and no abstract either, which Ask cannot read at all.",
+            ],
+            note: "A publisher's row needs a DOI. Papers with neither a DOI nor a PMID are counted in their status panel and in What Ask can use, but belong to no publisher row.",
+          },
+        ],
+      },
     ],
   },
   {

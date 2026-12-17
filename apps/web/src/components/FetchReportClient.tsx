@@ -10,11 +10,20 @@
  * what they said, and what can be done. Above them, what needs a press of Fetch
  * included papers now; below, the publishers behind the papers still without a
  * full text. Every count is over the whole workspace, recounted on refresh.
+ *
+ * Every count on this page downloads as a spreadsheet, because a count is a
+ * reading list and these are the papers behind it. A panel, and an answer inside
+ * it, is a search of the queue narrowed to that status, or to that status and
+ * that answer. The figures that cut across statuses — what Ask can use, what a
+ * press of Fetch would move, a publisher's papers — are no search anyone could
+ * write, so each asks for itself by name and the report hands back the papers it
+ * counted with that very rule.
  */
 
 import { useCallback, useState } from "react";
 
 import { watchSweep } from "@/components/CollectionsClient";
+import { QueueDownload } from "@/components/QueueDownload";
 import { CollapsiblePanel } from "@/components/ui/CollapsiblePanel";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { LiveStatus } from "@/components/ui/LiveStatus";
@@ -54,7 +63,19 @@ function Figures({ items }: { items: { label: string; value: string; note?: stri
 }
 
 /** One answer the sources gave: how many, where, in their words, and what to do. */
-function Reason({ reason, of }: { reason: FetchReason; of: number }) {
+function Reason({
+  reason,
+  of,
+  status,
+  title,
+}: {
+  reason: FetchReason;
+  of: number;
+  /** The status this answer sits under: half of the filter its download uses. */
+  status: string;
+  /** That status's title, so each download group has a name of its own. */
+  title: string;
+}) {
   const label = OUTCOME_LABELS[reason.outcome] ?? reason.outcome.replace(/_/g, " ");
   const meaning =
     reason.outcome === "none"
@@ -111,6 +132,13 @@ function Reason({ reason, of }: { reason: FetchReason; of: number }) {
           {action}
         </p>
       ) : null}
+      {reason.count > 0 ? (
+        <QueueDownload
+          label={`Download these ${n(reason.count)}:`}
+          filters={{ status, outcome: reason.outcome }}
+          name={`Download the papers that are ${title.toLowerCase()}: ${label}`}
+        />
+      ) : null}
     </li>
   );
 }
@@ -145,6 +173,13 @@ function StatusPanel({ status, report }: { status: FetchStatusReport; report: Fe
             </ul>
           </div>
         ) : null}
+        {status.count > 0 ? (
+          <QueueDownload
+            label={`Download these ${n(status.count)} papers:`}
+            filters={{ status: status.status }}
+            name={`Download the papers that are ${title.toLowerCase()}`}
+          />
+        ) : null}
       </div>
       {status.reasons.length > 0 && status.status !== "acquired" ? (
         <div className="border-t border-border">
@@ -153,7 +188,13 @@ function StatusPanel({ status, report }: { status: FetchStatusReport; report: Fe
           </p>
           <ol className={rowList} aria-label={`Why papers are ${title.toLowerCase()}`}>
             {status.reasons.map((reason) => (
-              <Reason key={reason.outcome} reason={reason} of={status.count} />
+              <Reason
+                key={reason.outcome}
+                reason={reason}
+                of={status.count}
+                status={status.status}
+                title={title}
+              />
             ))}
           </ol>
         </div>
@@ -200,6 +241,7 @@ function Publishers({ rows }: { rows: Publisher[] }) {
             <SortHeader table={table} column="archived" numeric>
               Archived
             </SortHeader>
+            <th scope="col">Download</th>
           </tr>
         </thead>
         <tbody>
@@ -211,6 +253,12 @@ function Publishers({ rows }: { rows: Publisher[] }) {
               <td className="numeric">{n(row.by_status.partial)}</td>
               <td className="numeric">{n(row.by_status.assisted)}</td>
               <td className="numeric">{n(row.by_status.archived)}</td>
+              <td className="min-w-44">
+                <QueueDownload
+                  group={`publisher:${row.prefix}`}
+                  name={`Download the papers from ${publisherOf(row.prefix)} without a full text`}
+                />
+              </td>
             </tr>
           ))}
         </tbody>
@@ -260,6 +308,38 @@ export function FetchReportClient() {
   if (!report) return <p className="text-sm text-muted">Loading…</p>;
 
   const needsPress = report.planned.stale + report.planned.no_task + report.europe_pmc.waiting;
+  // What Ask can read of each paper: the four figures, each with the name its
+  // download asks for, so the number shown and the papers taken away are one.
+  const ask = [
+    {
+      label: "Full text",
+      group: "ask:full_text",
+      count: report.ask.full_text,
+      note: `${share(report.ask.full_text, report.total)} of ${n(report.total)} papers`,
+      download: "Download the papers Ask can read in full",
+    },
+    {
+      label: "Abstract only",
+      group: "ask:abstract_only",
+      count: report.ask.abstract_only,
+      note: share(report.ask.abstract_only, report.total),
+      download: "Download the papers Ask has only an abstract of",
+    },
+    {
+      label: "Nothing",
+      group: "ask:nothing",
+      count: report.ask.nothing,
+      note: "no full text and no abstract",
+      download: "Download the papers Ask has nothing of",
+    },
+    {
+      label: "Planned",
+      group: "ask:in_progress",
+      count: report.ask.in_progress,
+      note: "being fetched, or waiting to be marked",
+      download: "Download the papers still being fetched",
+    },
+  ];
 
   return (
     <div className="space-y-4">
@@ -270,6 +350,13 @@ export function FetchReportClient() {
         </span>
         <LiveStatus {...live} />
       </div>
+
+      <p className="max-w-3xl text-xs text-muted">
+        Every count on this page downloads as a spreadsheet for fetching those papers
+        by hand: a row carries the paper&apos;s DOI, PubMed and PubMed Central links,
+        where the last fetch looked, and its plan id. Upload what you find with{" "}
+        <span className="font-medium">Import many PDFs at once</span> on Collections.
+      </p>
 
       {error ? (
         <Alert tone="danger" role="alert">
@@ -283,30 +370,27 @@ export function FetchReportClient() {
       ) : null}
 
       <CollapsiblePanel title="What Ask can use" storageKey="fetch-report.ask">
-        <Figures
-          items={[
-            {
-              label: "Full text",
-              value: n(report.ask.full_text),
-              note: `${share(report.ask.full_text, report.total)} of ${n(report.total)} papers`,
-            },
-            {
-              label: "Abstract only",
-              value: n(report.ask.abstract_only),
-              note: share(report.ask.abstract_only, report.total),
-            },
-            {
-              label: "Nothing",
-              value: n(report.ask.nothing),
-              note: "no full text and no abstract",
-            },
-            {
-              label: "Planned",
-              value: n(report.ask.in_progress),
-              note: "being fetched, or waiting to be marked",
-            },
-          ]}
-        />
+        <div className="space-y-3">
+          <Figures
+            items={ask.map((figure) => ({
+              label: figure.label,
+              value: n(figure.count),
+              note: figure.note,
+            }))}
+          />
+          <div className="space-y-1">
+            {ask
+              .filter((figure) => figure.count > 0)
+              .map((figure) => (
+                <QueueDownload
+                  key={figure.group}
+                  group={figure.group}
+                  label={`${figure.label} (${n(figure.count)}):`}
+                  name={figure.download}
+                />
+              ))}
+          </div>
+        </div>
       </CollapsiblePanel>
 
       {needsPress > 0 ? (
@@ -320,16 +404,33 @@ export function FetchReportClient() {
                 <li>
                   {n(report.planned.stale)} papers finished fetching but still read
                   &quot;planned&quot;; each is asked again and marked for what it has.
+                  <QueueDownload
+                    group="press:stale"
+                    label={`Download these ${n(report.planned.stale)}:`}
+                    name="Download the papers that finished fetching but still read planned"
+                  />
                 </li>
               ) : null}
               {report.planned.no_task > 0 ? (
-                <li>{n(report.planned.no_task)} planned papers have no fetch task yet.</li>
+                <li>
+                  {n(report.planned.no_task)} planned papers have no fetch task yet.
+                  <QueueDownload
+                    group="press:no_task"
+                    label={`Download these ${n(report.planned.no_task)}:`}
+                    name="Download the planned papers with no fetch task yet"
+                  />
+                </li>
               ) : null}
               {report.europe_pmc.waiting > 0 ? (
                 <li>
                   {n(report.europe_pmc.waiting)} papers without a usable full text have not been
                   asked of Europe PMC by the current fetcher, which finds a paper by its DOI or
                   PMID and fetches its open full text.
+                  <QueueDownload
+                    group="press:europe_pmc"
+                    label={`Download these ${n(report.europe_pmc.waiting)}:`}
+                    name="Download the papers Europe PMC has not been asked about"
+                  />
                 </li>
               ) : null}
             </ul>

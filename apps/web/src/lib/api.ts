@@ -747,6 +747,20 @@ export function acquisitionQueueDownloadUrl(
 }
 
 /**
+ * A plain link to one figure on the fetch report as a spreadsheet: the papers
+ * behind a number that no search of the queue can ask for, because it cuts
+ * across statuses — what Ask can use, what a press of Fetch included papers
+ * would move, one publisher's papers still without a full text.
+ *
+ * `group` is what the report calls the figure: `ask:nothing`, `press:stale`,
+ * `publisher:10.1007`. The figure is counted and selected by one rule, so it
+ * replaces a search of the queue rather than narrowing one.
+ */
+export function fetchReportDownloadUrl(format: "csv" | "zip", group: string): string {
+  return appPath(`/api/backend/acquisition-plans/export.${format}${queryString({ group })}`);
+}
+
+/**
  * Upload an authorised copy against a queued candidate.
  *
  * The same plan, the same validations, and downstream work resumes: this is the

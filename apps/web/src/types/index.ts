@@ -264,7 +264,7 @@ export interface CandidateFilters extends PaperFilters {
 /** The acquisition queue's search: the paper fields, its status and the last answer. */
 export interface PlanFilters extends PaperFilters {
   status?: string;
-  /** The latest attempt's outcome; "none" for never tried. */
+  /** The latest attempt's outcome; "none" when no source has answered yet. */
   outcome?: string;
   /** Words each in the paper's title or one of its identifiers, such as a DOI. */
   q?: string;

@@ -859,7 +859,9 @@ class AssetRepository(Protocol):
         """Plans, oldest first; with ``limit``, a keyset page ordered by id.
 
         ``words`` must each appear in the paper's title or one of its identifiers;
-        ``outcome`` is the latest attempt's outcome, ``none`` for never tried;
+        ``outcome`` is the latest attempt's outcome, ``none`` when no source has
+        answered yet — never tried, or tried and still unanswered, which is the
+        bucket the fetch report counts under ``none`` too;
         ``papers`` keeps the plans whose paper the candidate filter matches.
         """
         ...
@@ -878,7 +880,7 @@ class AssetRepository(Protocol):
         ...
 
     async def latest_outcomes(self, workspace_id: UUID, *, status: str) -> dict[str, int]:
-        """Plans in ``status`` by their latest attempt's outcome; ``none`` when never tried."""
+        """Plans in ``status`` by their latest attempt's outcome; ``none`` when none answered."""
         ...
 
     async def outcomes_by_site(

@@ -10,6 +10,7 @@ import { CollectionSetup } from "@/components/CollectionSetup";
 import { filterSelectClass, PaperFilterFields } from "@/components/PaperFilterFields";
 import { DuplicateReview } from "@/components/DuplicateReview";
 import { ParseQuality } from "@/components/ParseQuality";
+import { QueueDownload } from "@/components/QueueDownload";
 import { LiveStatus } from "@/components/ui/LiveStatus";
 import { CollapsiblePanel } from "@/components/ui/CollapsiblePanel";
 import { PageCount, Pager } from "@/components/ui/Pager";
@@ -25,8 +26,6 @@ import {
   rowList,
 } from "@/components/ui/primitives";
 import {
-  QUEUE_ROWS_PER_FILE,
-  acquisitionQueueDownloadUrl,
   assistedUpload,
   candidateFacets,
   fetchIncluded,
@@ -324,29 +323,18 @@ export function CollectionsClient() {
               says why each paper is where it is, and what would help.
             </span>
           </div>
-          <div className="space-y-1" aria-label="Download the papers" role="group">
+          <div className="space-y-1">
             {plans.total > 0 ? (
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-                <span className="text-ink">
-                  {searching
+              <QueueDownload
+                name="Download the papers"
+                className="text-sm text-ink"
+                label={
+                  searching
                     ? `Download the ${plans.total.toLocaleString()} ${plans.total === 1 ? "plan" : "plans"} this search finds, on every page:`
-                    : `Download all ${plans.total.toLocaleString()} ${plans.total === 1 ? "plan" : "plans"}, on every page:`}
-                </span>
-                <a
-                  className="text-link underline hover:no-underline"
-                  href={acquisitionQueueDownloadUrl("csv", downloadFilters)}
-                  download
-                >
-                  One CSV
-                </a>
-                <a
-                  className="text-link underline hover:no-underline"
-                  href={acquisitionQueueDownloadUrl("zip", downloadFilters)}
-                  download
-                >
-                  A zip of CSVs, {QUEUE_ROWS_PER_FILE} papers each
-                </a>
-              </div>
+                    : `Download all ${plans.total.toLocaleString()} ${plans.total === 1 ? "plan" : "plans"}, on every page:`
+                }
+                filters={downloadFilters}
+              />
             ) : (
               <p className="text-sm text-muted">Nothing to download: no plan matches this search.</p>
             )}

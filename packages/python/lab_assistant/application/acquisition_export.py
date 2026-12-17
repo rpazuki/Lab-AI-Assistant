@@ -6,6 +6,12 @@ finds, every page of them, with the links a person opens to look for each paper:
 one CSV, or a zip of CSVs of at most :data:`ROWS_PER_FILE` rows, so the work
 can be shared out or done a batch at a time.
 
+The same rows also come away from the fetch report, where a figure that cuts
+across statuses — what Ask can use, what a press of Fetch would move, one
+publisher's papers — picks its plans with the very rule it was counted by
+(:class:`~lab_assistant.application.fetch_report.ReportGroup`), not with a second
+rule written to match.
+
 The ``plan_id`` column ties each row back to its plan, so a copy found this way
 is uploaded against the right paper. Cells are formula-escaped like any export:
 a title comes from untrusted metadata.
@@ -16,15 +22,18 @@ from __future__ import annotations
 import csv
 import io
 import zipfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 from uuid import UUID
 
 from lab_assistant.application.context import ActorContext, ServiceContext
 from lab_assistant.application.export import escape_spreadsheet_cell
+from lab_assistant.application.fetch_report import ReportGroup, status_order
+from lab_assistant.application.ports import UnitOfWork
 from lab_assistant.contracts.connector import DOI_SCHEMES
 from lab_assistant.domain.assets import AcquisitionAttempt, AcquisitionPlan
 from lab_assistant.domain.review import CandidateFilter
+from lab_assistant.domain.workspace import Capability
 
 __all__ = ["COLUMNS", "ROWS_PER_FILE", "AcquisitionExportService", "rows_csv", "rows_zip"]
 
@@ -123,27 +132,83 @@ class AcquisitionExportService:
         The same filters as the list, and the same people: whoever sees the
         queue can take it away to work through.
         """
+        async with self._context.uow_factory() as uow:
+            return await self._paged(
+                uow,
+                actor.workspace_id,
+                status=status,
+                words=words,
+                outcome=outcome,
+                papers=papers,
+            )
+
+    async def group_rows(self, actor: ActorContext, group: ReportGroup) -> list[dict[str, Any]]:
+        """Every paper behind one figure on the fetch report, one row each.
+
+        The figure's own rule picks them — the same ``matches`` the report counted
+        with — so the number on the page and the rows in the file are one answer,
+        not two that have to be kept in step. The report is read first to learn
+        which plans that rule picks; the queue is then read one status at a time,
+        only the statuses the rule can match, and the plans it passed over are
+        left behind.
+
+        These cuts are the report's own, so they ask for what the report asks
+        for: a status panel's download is a queue search anyone who sees the
+        queue can run, but ``ask:nothing`` is only a figure on a page that
+        stewards see.
+        """
+        actor.require(Capability.MANAGE_SCOPE)
         ws = actor.workspace_id
         rows: list[dict[str, Any]] = []
-        after: UUID | None = None
         async with self._context.uow_factory() as uow:
-            while True:
-                plans: list[AcquisitionPlan] = await uow.assets.list_plans(
-                    ws,
-                    status=status,
-                    limit=_BATCH,
-                    after_id=after,
-                    words=words,
-                    outcome=outcome,
-                    papers=papers,
-                )
-                if not plans:
-                    break
-                work_ids = list(dict.fromkeys(plan.work_id for plan in plans))
+            report_rows = await uow.assets.plan_report_rows(ws)
+            wanted = {row.plan_id for row in report_rows if group.matches(row)}
+            if not wanted:
+                return rows
+            for status in sorted(group.statuses, key=status_order):
+                rows.extend(await self._paged(uow, ws, status=status, keep=wanted.__contains__))
+        return rows
+
+    async def _paged(
+        self,
+        uow: UnitOfWork,
+        ws: UUID,
+        *,
+        status: str | None = None,
+        words: tuple[str, ...] = (),
+        outcome: str | None = None,
+        papers: CandidateFilter | None = None,
+        keep: Callable[[UUID], bool] | None = None,
+    ) -> list[dict[str, Any]]:
+        """A row for every plan the search finds, a keyset page of the queue at a time.
+
+        ``keep`` is asked of each plan's id before anything else is read for it:
+        a figure's download pages the same queue as any other, and only pays for
+        the papers that figure counted.
+        """
+        rows: list[dict[str, Any]] = []
+        after: UUID | None = None
+        while True:
+            plans: list[AcquisitionPlan] = await uow.assets.list_plans(
+                ws,
+                status=status,
+                limit=_BATCH,
+                after_id=after,
+                words=words,
+                outcome=outcome,
+                papers=papers,
+            )
+            if not plans:
+                break
+            chosen = plans if keep is None else [plan for plan in plans if keep(plan.id)]
+            if chosen:
+                work_ids = list(dict.fromkeys(plan.work_id for plan in chosen))
                 summaries = await uow.works.get_summaries(ws, work_ids)
                 identifiers = await uow.works.list_identifiers_for_works(ws, work_ids)
-                attempts = await uow.assets.list_attempts_for_plans(ws, [plan.id for plan in plans])
-                for plan in plans:
+                attempts = await uow.assets.list_attempts_for_plans(
+                    ws, [plan.id for plan in chosen]
+                )
+                for plan in chosen:
                     rows.append(
                         self._row(
                             plan,
@@ -152,9 +217,9 @@ class AcquisitionExportService:
                             _latest(attempts.get(plan.id, [])),
                         )
                     )
-                if len(plans) < _BATCH:
-                    break
-                after = plans[-1].id
+            if len(plans) < _BATCH:
+                break
+            after = plans[-1].id
         return rows
 
     @staticmethod

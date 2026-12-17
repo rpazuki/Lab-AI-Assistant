@@ -61,7 +61,7 @@ const REPORT: FetchReport = {
       reasons: [{ outcome: "none", count: 5, by_current_fetcher: 0, hosts: [], notes: [] }],
     },
   ],
-  planned: { queued: 2, stale: 3, stale_with_file: 3, no_task: 0 },
+  planned: { queued: 2, stale: 3, stale_with_file: 3, no_task: 2 },
   europe_pmc: { waiting: 50, with_pmcid: 3, with_doi_or_pmid: 55 },
   publishers: [{ prefix: "10.3390", count: 30, by_status: { partial: 30 } }],
   last_attempt_at: "2026-12-06T11:00:00+00:00",
@@ -128,6 +128,138 @@ describe("FetchReportClient", () => {
       await screen.findByText(/50 will be asked of Europe PMC by their DOI or PMID/),
     ).toBeInTheDocument();
     expect(screen.getByText(/3 still read "planned" after their fetch had finished/)).toBeInTheDocument();
+  });
+
+  it("downloads the papers behind a status, and behind each answer under it", async () => {
+    render(<FetchReportClient />);
+    const partial = await screen.findByRole("region", { name: "Abstract only" });
+
+    const whole = within(partial).getByRole("group", {
+      name: "Download the papers that are abstract only",
+    });
+    expect(within(whole).getByText("Download these 40 papers:")).toBeInTheDocument();
+    expect(within(whole).getByRole("link", { name: "One CSV" })).toHaveAttribute(
+      "href",
+      "/assist/api/backend/acquisition-plans/export.csv?status=partial",
+    );
+    expect(
+      within(whole).getByRole("link", { name: "A zip of CSVs, 100 papers each" }),
+    ).toHaveAttribute("href", "/assist/api/backend/acquisition-plans/export.zip?status=partial");
+
+    // A "why" row takes its own papers: the same status, narrowed to that answer.
+    const blocked = within(partial).getByRole("group", {
+      name: "Download the papers that are abstract only: The site forbids automated downloads",
+    });
+    expect(within(blocked).getByText("Download these 30:")).toBeInTheDocument();
+    expect(within(blocked).getByRole("link", { name: "One CSV" })).toHaveAttribute(
+      "href",
+      "/assist/api/backend/acquisition-plans/export.csv?status=partial&outcome=robots_or_policy_blocked",
+    );
+    expect(
+      within(blocked).getByRole("link", { name: "A zip of CSVs, 100 papers each" }),
+    ).toHaveAttribute(
+      "href",
+      "/assist/api/backend/acquisition-plans/export.zip?status=partial&outcome=robots_or_policy_blocked",
+    );
+
+    // Including the answer that is no answer, which the queue filters as "none".
+    expect(
+      within(
+        within(partial).getByRole("group", {
+          name: "Download the papers that are abstract only: No source was asked",
+        }),
+      ).getByRole("link", { name: "One CSV" }),
+    ).toHaveAttribute(
+      "href",
+      "/assist/api/backend/acquisition-plans/export.csv?status=partial&outcome=none",
+    );
+
+    // Fetched papers have no "why" list, and still download as a status.
+    const fetched = screen.getByRole("region", { name: "Fetched" });
+    expect(
+      within(fetched).getByRole("group", { name: "Download the papers that are fetched" }),
+    ).toBeInTheDocument();
+  });
+
+  it("downloads the papers behind the figures that cut across statuses", async () => {
+    // What Ask can use, what a press of Fetch would move and a publisher's
+    // papers are each counted over several statuses at once, so none of them is
+    // a search of the queue. Each asks the report for itself by name instead.
+    render(<FetchReportClient />);
+    await screen.findByRole("region", { name: "Abstract only" });
+    const csv = "/assist/api/backend/acquisition-plans/export.csv?group=";
+    const zip = "/assist/api/backend/acquisition-plans/export.zip?group=";
+
+    const ask = screen.getByRole("region", { name: "What Ask can use" });
+    const nothing = within(ask).getByRole("group", {
+      name: "Download the papers Ask has nothing of",
+    });
+    expect(within(nothing).getByText("Nothing (10):")).toBeInTheDocument();
+    expect(within(nothing).getByRole("link", { name: "One CSV" })).toHaveAttribute(
+      "href",
+      `${csv}ask%3Anothing`,
+    );
+    expect(
+      within(nothing).getByRole("link", { name: "A zip of CSVs, 100 papers each" }),
+    ).toHaveAttribute("href", `${zip}ask%3Anothing`);
+    const figures: [string, string, string][] = [
+      ["Download the papers Ask can read in full", "ask%3Afull_text", "Full text (40):"],
+      [
+        "Download the papers Ask has only an abstract of",
+        "ask%3Aabstract_only",
+        "Abstract only (45):",
+      ],
+      ["Download the papers still being fetched", "ask%3Ain_progress", "Planned (5):"],
+    ];
+    for (const [name, group, label] of figures) {
+      const figure = within(ask).getByRole("group", { name });
+      expect(within(figure).getByText(label)).toBeInTheDocument();
+      expect(within(figure).getByRole("link", { name: "One CSV" })).toHaveAttribute(
+        "href",
+        `${csv}${group}`,
+      );
+    }
+
+    const press = screen.getByRole("region", {
+      name: "Worth a press of Fetch included papers",
+    });
+    const stale = within(press).getByRole("group", {
+      name: "Download the papers that finished fetching but still read planned",
+    });
+    expect(within(stale).getByText("Download these 3:")).toBeInTheDocument();
+    expect(within(stale).getByRole("link", { name: "One CSV" })).toHaveAttribute(
+      "href",
+      `${csv}press%3Astale`,
+    );
+    expect(
+      within(
+        within(press).getByRole("group", {
+          name: "Download the planned papers with no fetch task yet",
+        }),
+      ).getByRole("link", { name: "One CSV" }),
+    ).toHaveAttribute("href", `${csv}press%3Ano_task`);
+    expect(
+      within(
+        within(press).getByRole("group", {
+          name: "Download the papers Europe PMC has not been asked about",
+        }),
+      ).getByRole("link", { name: "One CSV" }),
+    ).toHaveAttribute("href", `${csv}press%3Aeurope_pmc`);
+
+    // A publisher's row takes the papers counted under it, by its DOI prefix.
+    const publishers = screen.getByRole("table", {
+      name: "Publishers of papers without a full text",
+    });
+    const mdpi = within(publishers).getByRole("group", {
+      name: "Download the papers from MDPI without a full text",
+    });
+    expect(within(mdpi).getByRole("link", { name: "One CSV" })).toHaveAttribute(
+      "href",
+      `${csv}publisher%3A10.3390`,
+    );
+    expect(
+      within(mdpi).getByRole("link", { name: "A zip of CSVs, 100 papers each" }),
+    ).toHaveAttribute("href", `${zip}publisher%3A10.3390`);
   });
 
   it("folds a status to its title bar and remembers it", async () => {

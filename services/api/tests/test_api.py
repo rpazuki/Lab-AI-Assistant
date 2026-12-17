@@ -2003,7 +2003,7 @@ class TestAcquisitionQueueDownload:
         )
         assert {row["status"] for row in self._rows(assisted.content)} == {"assisted"}
         assert len(self._rows(assisted.content)) == 4
-        assert 'assisted.csv"' in assisted.headers["content-disposition"]
+        assert 'assisted-none.csv"' in assisted.headers["content-disposition"]
 
         # Nothing but a status's own characters reaches the header.
         odd = await client.get(
@@ -2018,6 +2018,242 @@ class TestAcquisitionQueueDownload:
             await client.get("/api/v1/acquisition-plans/export.pdf", headers=_auth(token))
         ).status_code == 422
         assert (await client.get("/api/v1/acquisition-plans/export.csv")).status_code == 401
+
+    async def test_the_fetch_reports_two_levels_download_under_their_own_names(self, api) -> None:
+        """A status panel, and one "why" row inside it, each take their own papers.
+
+        The fetch report links to this endpoint twice over: once per status, once
+        per status and latest answer. Both filters go into the filename, so a
+        folder of these downloads says which row each came from.
+        """
+        import io
+        import zipfile
+
+        from lab_assistant.contracts.errors import AcquisitionOutcome
+        from lab_assistant.domain.assets import AcquisitionAttempt, AcquisitionPlan
+        from lab_assistant.domain.assets import AcquisitionRoute as Route
+        from lab_assistant.domain.identity import Work, WorkKind
+        from lab_assistant.domain.states import RelevanceState as Relevance
+
+        context, ws = api["harness"].context, api["workspace"].id
+        blocked = AcquisitionOutcome.ROBOTS_OR_POLICY_BLOCKED
+        #: The latest answer each plan has, or NO_ATTEMPT for one never asked.
+        #: An outcome of ``None`` is an attempt written before the source replied.
+        no_attempt: object = object()
+        answers = (blocked, blocked, AcquisitionOutcome.NOT_FOUND, None, no_attempt)
+        async with context.uow_factory() as uow:
+            for outcome in answers:
+                work = Work(
+                    id=context.new_id(),
+                    workspace_id=ws,
+                    work_kind=WorkKind.ARTICLE,
+                    relevance=Relevance.INCLUDED,
+                    created_at=context.now(),
+                )
+                await uow.works.add(work)
+                plan = AcquisitionPlan(
+                    id=context.new_id(),
+                    workspace_id=ws,
+                    work_id=work.id,
+                    status="partial",
+                    created_at=context.now(),
+                )
+                await uow.assets.add_plan(plan)
+                if outcome is no_attempt:
+                    continue
+                await uow.assets.add_attempt(
+                    AcquisitionAttempt(
+                        id=context.new_id(),
+                        workspace_id=ws,
+                        acquisition_plan_id=plan.id,
+                        manifestation_id=None,
+                        connector_id="unpaywall",
+                        route=Route.OPEN_ACCESS_API,
+                        outcome=outcome,
+                        requested_at=context.now(),
+                    )
+                )
+            await uow.commit()
+
+        client = api["client"]
+        token = await _login(client, "steward@lab.invalid")
+
+        async def download(fmt: str, **params):
+            return await client.get(
+                f"/api/v1/acquisition-plans/export.{fmt}", headers=_auth(token), params=params
+            )
+
+        panel = await download("csv", status="partial")
+        assert len(self._rows(panel.content)) == 5
+        assert 'partial.csv"' in panel.headers["content-disposition"]
+
+        why = await download("csv", status="partial", outcome=blocked.value)
+        rows = self._rows(why.content)
+        assert len(rows) == 2
+        assert {row["last_outcome"] for row in rows} == {blocked.value}
+        assert 'partial-robots_or_policy_blocked.csv"' in why.headers["content-disposition"]
+
+        # "No answer yet" is both kinds: a fetch that is still pending, and a plan
+        # no source was ever asked for. The report counts them in one row, so one
+        # download has to bring back both.
+        unanswered = self._rows((await download("csv", status="partial", outcome="none")).content)
+        assert len(unanswered) == 2
+        assert {row["last_outcome"] for row in unanswered} == {"pending", "never tried"}
+
+        zipped = await download("zip", status="partial", outcome=blocked.value)
+        names = zipfile.ZipFile(io.BytesIO(zipped.content)).namelist()
+        assert len(names) == 1
+        assert names[0].endswith("-partial-robots_or_policy_blocked-001.csv")
+
+    async def _seed_a_report(self, api) -> None:
+        """A workspace with papers in every figure the fetch report shows."""
+        from lab_assistant.contracts.stage import StageName
+        from lab_assistant.domain.assets import AcquisitionPlan
+        from lab_assistant.domain.identity import IdentifierScheme, Work, WorkIdentifier, WorkKind
+        from lab_assistant.domain.review import WorkSummary
+        from lab_assistant.domain.states import RelevanceState as Relevance
+        from lab_assistant.domain.states import TaskState
+        from lab_assistant.domain.tasks import Task
+
+        context, ws = api["harness"].context, api["workspace"].id
+        #: status, whether an abstract stands in, a DOI, and the fetch task's state.
+        papers = (
+            ("acquired", True, "10.1007/a", None),
+            ("partial", True, "10.1007/b", None),
+            ("assisted", True, "10.3390/c", None),
+            ("failed", False, "10.3390/d", None),
+            ("unavailable", False, None, None),
+            ("archived", False, "10.1007/e", None),
+            ("planned", False, None, TaskState.READY),
+            ("planned", False, None, TaskState.SUCCEEDED),
+            ("planned", False, None, None),
+        )
+        async with context.uow_factory() as uow:
+            for status, has_abstract, doi, task_state in papers:
+                work = Work(
+                    id=context.new_id(),
+                    workspace_id=ws,
+                    work_kind=WorkKind.ARTICLE,
+                    relevance=Relevance.INCLUDED,
+                    created_at=context.now(),
+                )
+                await uow.works.add(work)
+                await uow.works.upsert_summaries(
+                    [WorkSummary(work_id=work.id, workspace_id=ws, has_abstract=has_abstract)]
+                )
+                if doi:
+                    await uow.works.add_identifier(
+                        WorkIdentifier(
+                            id=context.new_id(),
+                            workspace_id=ws,
+                            work_id=work.id,
+                            scheme=IdentifierScheme.DOI,
+                            value_normalized=doi,
+                            value_display=doi,
+                        )
+                    )
+                plan = AcquisitionPlan(
+                    id=context.new_id(),
+                    workspace_id=ws,
+                    work_id=work.id,
+                    status=status,
+                    created_at=context.now(),
+                )
+                await uow.assets.add_plan(plan)
+                if task_state is not None:
+                    await uow.tasks.add(
+                        Task(
+                            id=context.new_id(),
+                            workspace_id=ws,
+                            stage=StageName.ACQUISITION,
+                            state=task_state,
+                            input_fingerprint=str(context.new_id()),
+                            inputs={"plan_id": str(plan.id)},
+                            attempt=1,
+                            created_at=context.now(),
+                        )
+                    )
+            await uow.commit()
+
+    async def test_every_figure_on_the_report_downloads_the_papers_it_counts(self, api) -> None:
+        """What the page says, and what the spreadsheet behind it holds, are one answer.
+
+        The report's other figures cut across statuses — what Ask can use, what a
+        press of Fetch would move, a publisher's papers still missing — so no
+        search of the queue can ask for them. Each is counted and selected by one
+        rule, and this walks every figure the report knows to say so.
+        """
+        from lab_assistant.application.fetch_report import GROUPS
+
+        await self._seed_a_report(api)
+        client = api["client"]
+        token = await _login(client, "steward@lab.invalid")
+        view = (await client.get("/api/v1/fetch-report", headers=_auth(token))).json()
+        figures = {
+            "ask:full_text": view["ask"]["full_text"],
+            "ask:abstract_only": view["ask"]["abstract_only"],
+            "ask:nothing": view["ask"]["nothing"],
+            "ask:in_progress": view["ask"]["in_progress"],
+            "press:stale": view["planned"]["stale"],
+            "press:no_task": view["planned"]["no_task"],
+            "press:europe_pmc": view["europe_pmc"]["waiting"],
+        }
+        assert set(figures) == set(GROUPS), "a figure with no download, or the other way round"
+        for key, count in figures.items():
+            assert count > 0, f"{key} is not exercised by these papers"
+            download = await client.get(
+                "/api/v1/acquisition-plans/export.csv",
+                headers=_auth(token),
+                params={"group": key},
+            )
+            assert download.status_code == 200, key
+            assert len(self._rows(download.content)) == count, key
+            assert f'-{key.replace(":", "-")}.csv"' in download.headers["content-disposition"]
+
+        # A publisher row is a figure too, one per DOI prefix.
+        springer = next(row for row in view["publishers"] if row["prefix"] == "10.1007")
+        papers = await client.get(
+            "/api/v1/acquisition-plans/export.csv",
+            headers=_auth(token),
+            params={"group": "publisher:10.1007"},
+        )
+        rows = self._rows(papers.content)
+        assert len(rows) == springer["count"] == 2
+        # Springer's fetched paper is not counted under it, and must not come back.
+        assert "acquired" not in {row["status"] for row in rows}
+        assert 'publisher-10.1007.csv"' in papers.headers["content-disposition"]
+
+    async def test_a_figure_is_asked_for_whole_and_by_a_name_the_report_knows(self, api) -> None:
+        await self._seed_a_report(api)
+        client = api["client"]
+        token = await _login(client, "steward@lab.invalid")
+
+        async def download(**params):
+            return await client.get(
+                "/api/v1/acquisition-plans/export.csv", headers=_auth(token), params=params
+            )
+
+        # A figure is counted whole, so narrowing it further would hand back a
+        # number the page never showed.
+        assert (await download(group="ask:nothing", status="failed")).status_code == 422
+        assert (await download(group="ask:nothing", q="lipid")).status_code == 422
+        assert (await download(group="ask:nothing", year_from=2020)).status_code == 422
+        # Nothing on the report is called that.
+        assert (await download(group="ask:everything")).status_code == 404
+        assert (await download(group="publisher:10.1007/s00253")).status_code == 404
+        # A researcher sees the queue and can take it away; these cuts are the
+        # report's, and the report is a steward's page.
+        reader = await _login(client, "researcher@lab.invalid")
+        assert (await client.get("/api/v1/fetch-report", headers=_auth(reader))).status_code == 403
+        refused = await client.get(
+            "/api/v1/acquisition-plans/export.csv",
+            headers=_auth(reader),
+            params={"group": "ask:nothing"},
+        )
+        assert refused.status_code == 403
+        assert (
+            await client.get("/api/v1/acquisition-plans/export.csv", headers=_auth(reader))
+        ).status_code == 200
 
     async def test_a_zip_of_csvs_of_at_most_a_hundred_rows(self, api) -> None:
         import io
