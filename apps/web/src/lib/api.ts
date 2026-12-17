@@ -923,6 +923,7 @@ export type ReleaseAliasTarget = {
   semantic_version: string;
   collections: { scope_version_id: string; name: string }[];
   collections_filtered: boolean;
+  collections_recorded: boolean;
 };
 
 export type ReleaseAlias = {

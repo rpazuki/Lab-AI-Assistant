@@ -46,10 +46,13 @@ from lab_assistant.domain.workspace import Capability, Role
 __all__ = [
     "ScopeAccessService",
     "collection_work_ids",
+    "collections_behind_releases",
     "collections_covering",
+    "collections_of",
     "reachable_collections",
     "reachable_scope_ids",
     "reachable_work_ids",
+    "works_by_collection",
 ]
 
 
@@ -182,6 +185,48 @@ async def collection_work_ids(
     return await _works_found_by(uow, actor.workspace_id, {scope_id})
 
 
+async def works_by_collection(
+    uow: Any, context: ServiceContext, actor: ActorContext
+) -> dict[UUID, set[UUID]]:
+    """Every reachable collection's papers, keyed by scope id, in one pass.
+
+    The answer :func:`_works_found_by` gives one collection at a time, for all of
+    them together. Reading the runs once is what makes the question affordable
+    where it is asked repeatedly: per collection *and* per release, the per-call
+    shape re-reads every run in the workspace each time.
+    """
+    allowed = await reachable_scope_ids(uow, context, actor)
+    scope_of = {
+        version.id: version.scope_id
+        for version in await uow.configs.list_scope_versions(actor.workspace_id)
+        if allowed is None or version.scope_id in allowed
+    }
+    runs: dict[UUID, list[UUID]] = {}
+    for run in await uow.observations.list_runs(actor.workspace_id, limit=_RUNS_READ):
+        scope_id = scope_of.get(run.scope_version_id)
+        if scope_id is not None:
+            runs.setdefault(scope_id, []).append(run.id)
+    found: dict[UUID, set[UUID]] = {}
+    for scope_id, run_ids in runs.items():
+        only, shared = await uow.purge.works_found_by_runs(actor.workspace_id, run_ids)
+        found[scope_id] = only | shared
+    return found
+
+
+def collections_of(
+    offered: list[ScopeVersion], found: dict[UUID, set[UUID]], work_ids: set[UUID]
+) -> list[ScopeVersion]:
+    """Which of these collections found at least one of these papers.
+
+    The rule itself, with nothing to read: both callers below share it, so what
+    a release records when it is drafted and what the page works out for one
+    that recorded nothing can never answer differently.
+    """
+    if not work_ids:
+        return []
+    return [version for version in offered if found.get(version.scope_id, frozenset()) & work_ids]
+
+
 async def collections_covering(
     uow: Any, context: ServiceContext, actor: ActorContext, work_ids: set[UUID]
 ) -> list[ScopeVersion]:
@@ -202,12 +247,45 @@ async def collections_covering(
     """
     if not work_ids:
         return []
-    covering: list[ScopeVersion] = []
-    for version in await reachable_collections(uow, context, actor):
-        found = await _works_found_by(uow, actor.workspace_id, {version.scope_id})
-        if found & work_ids:
-            covering.append(version)
-    return covering
+    return collections_of(
+        await reachable_collections(uow, context, actor),
+        await works_by_collection(uow, context, actor),
+        work_ids,
+    )
+
+
+async def collections_behind_releases(
+    uow: Any, context: ServiceContext, actor: ActorContext
+) -> dict[UUID, list[ScopeVersion]]:
+    """For each release in this workspace, the collections whose papers it holds.
+
+    The same rule as :func:`collections_covering`, asked the other way round and
+    of every release at once. It exists for the releases that record no
+    collection of their own: one drafted before releases recorded them, which is
+    published and so cannot be corrected — a correction is a successor release,
+    not an edit — and would otherwise show a blank where its subject belongs.
+
+    Asked of the releases rather than of their papers on purpose. Reading each
+    release's items to intersect them would pull every paper of every release on
+    the page into memory on a listing that refreshes itself; ``releases_holding``
+    answers in release ids alone, one query per collection and none per release.
+    """
+    # Two guards, each of which alone keeps a withheld name out: `offered` holds
+    # only collections this caller may reach, and `found` is keyed only by those.
+    # Neither is dead code — removing either leaves the other standing, which is
+    # why removing one on its own does not turn a test red. Removing both does.
+    offered = await reachable_collections(uow, context, actor)
+    found = await works_by_collection(uow, context, actor)
+    behind: dict[UUID, list[ScopeVersion]] = {}
+    for version in offered:
+        work_ids = found.get(version.scope_id)
+        if not work_ids:
+            continue
+        holding = await uow.purge.releases_holding(actor.workspace_id, sorted(work_ids, key=str))
+        for release_id in holding:
+            # `offered` is already sorted by name, so each list comes out sorted.
+            behind.setdefault(release_id, []).append(version)
+    return behind
 
 
 class ScopeAccessService:

@@ -29,6 +29,7 @@ const APPROVED = {
   projection_ready_profiles: ["hashing-v1"],
   collections: [],
   collections_filtered: false,
+  collections_recorded: false,
 };
 
 const YEASTS = { scope_version_id: "ver-1", name: "Yarrowia lipolytica" };
@@ -190,7 +191,7 @@ describe("ReleasesClient", () => {
 
   it("names the collections a release was drawn from", async () => {
     vi.mocked(api.listReleases).mockResolvedValue({
-      items: [{ ...APPROVED, collections: [YEASTS, LIPIDS] }],
+      items: [{ ...APPROVED, collections: [YEASTS, LIPIDS], collections_recorded: true }],
       aliases: [],
       next_cursor: null,
       total: 1,
@@ -205,7 +206,9 @@ describe("ReleasesClient", () => {
 
   it("says a release drew from collections this reader may not read", async () => {
     vi.mocked(api.listReleases).mockResolvedValue({
-      items: [{ ...APPROVED, collections: [YEASTS], collections_filtered: true }],
+      items: [
+        { ...APPROVED, collections: [YEASTS], collections_filtered: true, collections_recorded: true },
+      ],
       aliases: [],
       next_cursor: null,
       total: 1,
@@ -238,6 +241,7 @@ describe("ReleasesClient", () => {
             semantic_version: "1.1.0",
             collections: [YEASTS],
             collections_filtered: false,
+            collections_recorded: true,
           },
           previous_release: {
             id: "rel-0",
@@ -245,6 +249,7 @@ describe("ReleasesClient", () => {
             semantic_version: "1.0.0",
             collections: [],
             collections_filtered: false,
+            collections_recorded: true,
           },
         },
       ],
@@ -258,6 +263,22 @@ describe("ReleasesClient", () => {
     expect(screen.getByText("\u00b7 From Yarrowia lipolytica")).toBeInTheDocument();
     expect(screen.getByText("(previously corpus@1.0.0)")).toBeInTheDocument();
     expect(screen.queryByText(/rel-1/)).toBeNull();
+  });
+
+  it("works out the collections of a release that recorded none, and says it did", async () => {
+    vi.mocked(api.listReleases).mockResolvedValue({
+      items: [{ ...APPROVED, collections: [YEASTS], collections_recorded: false }],
+      aliases: [],
+      next_cursor: null,
+      total: 1,
+    } as never);
+    render(<ReleasesClient />);
+    // A release drafted before releases recorded their collections is published
+    // and immutable, so it will never carry them. Its papers still say which
+    // collections hold them — a weaker claim than the record, and marked as one.
+    expect(
+      await screen.findByText("From Yarrowia lipolytica \u2014 worked out from its papers"),
+    ).toBeInTheDocument();
   });
 
   it("says an alias points at nothing rather than leaving the line blank", async () => {

@@ -23,7 +23,8 @@ from lab_assistant.contracts.policy import (
     ResourceType,
     SubjectType,
 )
-from lab_assistant.domain.release import CorpusRelease, SearchAlias
+from lab_assistant.contracts.release import ReleaseItemRecord
+from lab_assistant.domain.release import CorpusRelease, ReleaseItem, SearchAlias
 from lab_assistant.domain.scope import ApprovalState, RelevancePolicy, ScopeVersion
 from lab_assistant.domain.states import ReleaseState
 from lab_assistant.domain.workspace import Capability, Role
@@ -1611,6 +1612,7 @@ class TestReleasesNameTheirCollections:
         api: dict[str, Any],
         scope_version_ids: tuple[UUID, ...],
         semantic_version: str = "1.0.0",
+        work_ids: tuple[UUID, ...] = (),
     ) -> UUID:
         context = api["harness"].context
         release = CorpusRelease(
@@ -1624,8 +1626,54 @@ class TestReleasesNameTheirCollections:
         )
         async with context.uow_factory() as uow:
             await uow.releases.add(release)
+            if work_ids:
+                await uow.releases.add_items(
+                    [
+                        ReleaseItem(
+                            id=context.new_id(),
+                            workspace_id=api["workspace"].id,
+                            release_id=release.id,
+                            record=ReleaseItemRecord(work_id=work_id),
+                        )
+                        for work_id in work_ids
+                    ]
+                )
             await uow.commit()
         return release.id
+
+    @staticmethod
+    async def _discovered(api: dict[str, Any], token: str, name: str) -> UUID:
+        """Run discovery for a new collection; return a paper it found."""
+        created = await api["client"].post(
+            "/api/v1/scopes",
+            headers=_auth(token),
+            json={
+                "name": name,
+                "scientific_objective": "Lipid yields",
+                "intended_uses": ["literature search"],
+                "concepts": ["lipid production"],
+                "connectors": [{"connector_id": "pubmed-fixture", "query": "lipid production"}],
+            },
+        )
+        scope_version_id = created.json()["id"]
+        await api["client"].post(f"/api/v1/scopes/{scope_version_id}/approve", headers=_auth(token))
+        started = await api["client"].post(
+            "/api/v1/discovery-runs",
+            headers=_auth(token),
+            json={"scope_version_id": scope_version_id},
+        )
+        assert started.status_code == 202
+        run_id = started.json()["run_id"]
+        await api["harness"].run_all_tasks()
+        frozen = await api["client"].post(
+            f"/api/v1/discovery-runs/{run_id}/freeze", headers=_auth(token)
+        )
+        assert frozen.json()["status"] == "frozen"
+        await api["harness"].run_all_tasks()
+        async with api["harness"].context.uow_factory() as uow:
+            works = await uow.works.list_works(api["workspace"].id, limit=5)
+        assert works, "discovery found no paper to build a release from"
+        return works[0].id
 
     @staticmethod
     async def _collections(api: dict[str, Any], token: str) -> tuple[list[str], bool]:
@@ -1708,6 +1756,39 @@ class TestReleasesNameTheirCollections:
             ["Confidential partner programme"],
             False,
         )
+
+    async def test_a_release_that_recorded_none_is_named_from_the_papers_it_holds(
+        self, api
+    ) -> None:
+        """The case this was reported for: a release older than the recording.
+
+        It was drafted before a release recorded what it was drawn from, and it
+        is published, so it will never carry that — a published release is
+        immutable and a correction is a successor release. Its papers still say
+        which collection found them, and that is what the page shows, marked as
+        worked out rather than passed off as the record.
+        """
+        steward = await _login(api["client"], "steward@lab.invalid")
+        work_id = await self._discovered(api, steward, "Yarrowia lipolytica")
+        old = await self._release(api, (), work_ids=(work_id,))
+
+        body = (await api["client"].get("/api/v1/corpus-releases", headers=_auth(steward))).json()
+        item = next(entry for entry in body["items"] if entry["id"] == str(old))
+        assert [entry["name"] for entry in item["collections"]] == ["Yarrowia lipolytica"]
+        # Said to be worked out, because it is a weaker claim than the record:
+        # it is what the papers say now, and a deleted run would change it.
+        assert item["collections_recorded"] is False
+
+    async def test_a_release_holding_no_discovered_paper_claims_no_collection(self, api) -> None:
+        """Silence stays silence. Working one out is a fallback, not a guess."""
+        steward = await _login(api["client"], "steward@lab.invalid")
+        await self._discovered(api, steward, "Yarrowia lipolytica")
+        empty = await self._release(api, ())
+
+        body = (await api["client"].get("/api/v1/corpus-releases", headers=_auth(steward))).json()
+        item = next(entry for entry in body["items"] if entry["id"] == str(empty))
+        assert item["collections"] == []
+        assert item["collections_recorded"] is False
 
     async def test_an_alias_names_the_release_it_serves_and_its_collections(self, api) -> None:
         """And does it for a release that is not on the page being read.

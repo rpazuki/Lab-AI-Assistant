@@ -60,6 +60,7 @@ from lab_assistant.application.review import ReviewService
 from lab_assistant.application.review_history import ReviewHistoryService
 from lab_assistant.application.scope_access import (
     ScopeAccessService,
+    collections_behind_releases,
     reachable_collections,
     reachable_scope_ids,
 )
@@ -2908,6 +2909,47 @@ def _release_collections(
     return named, filtered
 
 
+def _collections_payload(
+    release: Any,
+    worked_out: list[Any],
+    versions: dict[UUID, Any],
+    current_name: dict[UUID, str],
+    allowed: set[UUID] | None,
+) -> dict[str, Any]:
+    """The collections to show for one release, and where they came from.
+
+    A release drafted before releases recorded this has nothing to read back,
+    and a published one cannot be given it afterwards: it is immutable, and a
+    correction is a successor release. So the collections its papers belong to
+    are worked out instead — the same rule, applied now rather than then.
+
+    ``collections_recorded`` keeps the two apart. A recorded list is what that
+    release was drawn from and will not change; a worked-out one is what its
+    papers say today, and would answer differently if a discovery run were
+    deleted. They are not the same claim, so they are not reported as one.
+    """
+    if release.scope_version_ids:
+        named, filtered = _release_collections(
+            tuple(release.scope_version_ids), versions, current_name, allowed
+        )
+        return {
+            "collections": named,
+            "collections_filtered": filtered,
+            "collections_recorded": True,
+        }
+    named = [
+        {
+            "scope_version_id": str(version.id),
+            "name": current_name.get(version.scope_id, version.name),
+        }
+        for version in worked_out
+    ]
+    named.sort(key=lambda entry: (entry["name"].lower(), entry["scope_version_id"]))
+    # Nothing is being withheld: every collection this reader may reach was
+    # considered, and one they may not would not be named either way.
+    return {"collections": named, "collections_filtered": False, "collections_recorded": False}
+
+
 @router.get("/corpus-releases")
 async def list_releases(
     actor: CurrentActor,
@@ -2942,6 +2984,12 @@ async def list_releases(
                 found = await uow.releases.get(actor.workspace_id, pointed_at)
                 if found is not None:
                     known[found.id] = found
+        # Only where something recorded nothing, and once for the whole page:
+        # the lookup is per collection, not per release, so this costs the same
+        # whether one release needs it or every one does.
+        worked_out: dict[UUID, list[Any]] = {}
+        if any(not release.scope_version_ids for release in known.values()):
+            worked_out = await collections_behind_releases(uow, container.context, actor)
     versions = {version.id: version for version in scope_versions}
     current_name: dict[UUID, str] = {}
     newest: dict[UUID, int] = {}
@@ -2950,8 +2998,8 @@ async def list_releases(
             newest[version.scope_id] = version.version
             current_name[version.scope_id] = version.name
     collections = {
-        release_id: _release_collections(
-            tuple(release.scope_version_ids), versions, current_name, allowed
+        release_id: _collections_payload(
+            release, worked_out.get(release_id, []), versions, current_name, allowed
         )
         for release_id, release in known.items()
     }
@@ -2965,8 +3013,7 @@ async def list_releases(
             "id": str(release.id),
             "name": release.name,
             "semantic_version": release.semantic_version,
-            "collections": collections[release.id][0],
-            "collections_filtered": collections[release.id][1],
+            **collections[release.id],
         }
 
     return {
@@ -2985,8 +3032,7 @@ async def list_releases(
                 "parent_release_id": (
                     str(release.parent_release_id) if release.parent_release_id else None
                 ),
-                "collections": collections[release.id][0],
-                "collections_filtered": collections[release.id][1],
+                **collections[release.id],
             }
             for release in releases
         ],

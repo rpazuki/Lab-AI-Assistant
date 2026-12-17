@@ -547,6 +547,12 @@ export interface Release {
   collections: { scope_version_id: string; name: string }[];
   /** It drew from collections this reader may not reach, so the list is partial. */
   collections_filtered: boolean;
+  /**
+   * True where the release itself recorded them. False where it recorded none —
+   * drafted before releases did — and the list was worked out from its papers,
+   * which is what they say today rather than what the release was drawn from.
+   */
+  collections_recorded: boolean;
 }
 
 /** A paper a release adds, changes or drops against the release it follows. */

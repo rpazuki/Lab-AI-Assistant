@@ -105,15 +105,29 @@ class DeletionLab(ScopeLab):
             )
             await uow.commit()
 
-    async def release(self, work_id: UUID, status: ReleaseState) -> CorpusRelease:
+    async def release(
+        self, work_id: UUID, status: ReleaseState, *, semantic_version: str = "1.0.0"
+    ) -> CorpusRelease:
+        """One release holding one paper.
+
+        ``semantic_version`` because a workspace may hold only one release of a
+        given name and version: two left on the default would pass on the memory
+        adapter and break the unique constraint on the real one.
+        """
         context = self.harness.context
+        # The database refuses a published release with no manifest, and is right
+        # to: the manifest is what a reader checks the release against. Without
+        # this the helper could only build one the memory adapter would take.
+        published = status is ReleaseState.PUBLISHED
         release = CorpusRelease(
             id=context.new_id(),
             workspace_id=self.ws,
             name="Corpus",
-            semantic_version="1.0.0",
+            semantic_version=semantic_version,
             status=status,
             approved_by=None if status is ReleaseState.DRAFT else self.actor.user_id,
+            manifest_sha256="0" * 64 if published else None,
+            published_at=context.now() if published else None,
             created_at=context.now(),
         )
         async with context.uow_factory() as uow:

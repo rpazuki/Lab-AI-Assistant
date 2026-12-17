@@ -17,6 +17,7 @@ from lab_assistant.application.retrieval import RetrievalService
 from lab_assistant.application.scope_access import (
     ScopeAccessService,
     collection_work_ids,
+    collections_behind_releases,
     collections_covering,
     reachable_collections,
     reachable_scope_ids,
@@ -30,6 +31,7 @@ from lab_assistant.contracts.policy import (
     ResourceType,
     SubjectType,
 )
+from lab_assistant.domain.states import ReleaseState
 from lab_assistant.domain.workspace import Role
 from lab_assistant.testing import make_actor
 
@@ -397,3 +399,70 @@ class TestWhatAReleaseWasDrawnFrom:
 
         assert await self._covering(scoped, Role.ADMIN, {seen, unseen}) == ["Mine", "Theirs"]
         assert await self._covering(scoped, Role.RESEARCHER, {seen, unseen}) == ["Mine"]
+
+
+class TestNamingAReleaseThatRecordedNothing:
+    """A release older than the recording, named from the papers it holds.
+
+    It cannot be given what it never recorded: it is published, and a published
+    release is immutable — a correction is a successor release. So the page works
+    its collections out instead, by the same rule a draft records them with.
+    """
+
+    async def _behind(self, scoped: DeletionLab, role: Role) -> dict:
+        async with scoped.harness.context.uow_factory() as uow:
+            return await collections_behind_releases(
+                uow, scoped.harness.context, await _actor(scoped, role)
+            )
+
+    async def test_it_names_the_collections_whose_papers_that_release_holds(
+        self, scoped: DeletionLab
+    ) -> None:
+        yeasts, bees = await scoped.scope(name="Yeasts"), await scoped.scope(name="Bees")
+        lipids = await scoped.screened("Yarrowia lipid factories")
+        foraging = await scoped.screened("Honeybee foraging range")
+        await scoped.found(await scoped.run(yeasts), lipids)
+        await scoped.found(await scoped.run(bees, query="q-bees"), foraging)
+        of_yeasts = await scoped.release(lipids, ReleaseState.PUBLISHED)
+        of_bees = await scoped.release(foraging, ReleaseState.PUBLISHED, semantic_version="1.1.0")
+
+        behind = await self._behind(scoped, Role.ADMIN)
+        assert [version.name for version in behind[of_yeasts.id]] == ["Yeasts"]
+        assert [version.name for version in behind[of_bees.id]] == ["Bees"]
+
+    async def test_a_release_of_papers_no_collection_found_is_named_by_none(
+        self, scoped: DeletionLab
+    ) -> None:
+        """Silence stays silence: working one out is a fallback, not a guess."""
+        await scoped.scope(name="Yeasts")
+        loose = await scoped.screened("Handed over on a memory stick")
+        release = await scoped.release(loose, ReleaseState.PUBLISHED)
+
+        assert (await self._behind(scoped, Role.ADMIN)).get(release.id) is None
+
+    async def test_a_name_a_grant_withholds_does_not_return_through_a_release(
+        self, scoped: DeletionLab
+    ) -> None:
+        """The way in that the fallback opens, and does not.
+
+        Releases are listed to every member while collections are not, so a
+        release naming whatever its papers belong to would hand out the names
+        that holding back ``/scopes`` exists to keep. The paper stays in the
+        release either way; what the reader may be told is its collection's name.
+        """
+        mine, theirs = await scoped.scope(name="Mine"), await scoped.scope(name="Theirs")
+        seen = await scoped.screened("Yarrowia lipid factories")
+        unseen = await scoped.screened("Something else entirely")
+        await scoped.found(await scoped.run(mine), seen)
+        await scoped.found(await scoped.run(theirs, query="q-other"), unseen)
+        await _grant(scoped, role=Role.RESEARCHER, scope_id=mine.scope_id)
+        ours = await scoped.release(seen, ReleaseState.PUBLISHED)
+        hidden = await scoped.release(unseen, ReleaseState.PUBLISHED, semantic_version="1.1.0")
+
+        admin = await self._behind(scoped, Role.ADMIN)
+        assert [version.name for version in admin[ours.id]] == ["Mine"]
+        assert [version.name for version in admin[hidden.id]] == ["Theirs"]
+
+        researcher = await self._behind(scoped, Role.RESEARCHER)
+        assert [version.name for version in researcher[ours.id]] == ["Mine"]
+        assert researcher.get(hidden.id) is None

@@ -33,12 +33,19 @@ import type { Page, Release, ReleaseChangePaper, ReleaseChanges } from "@/types"
  * `collections_filtered` says it drew from more than that — said out loud, so a
  * short list never reads as the whole story.
  *
- * "No collection recorded" is not "no collection found these papers": a release
- * drafted before releases recorded this says nothing either way, and claiming
- * otherwise would put words in its mouth.
+ * A release that recorded none — drafted before releases did, and published, so
+ * it cannot be given them now — is named from the papers it holds instead, and
+ * said to be. That is a weaker claim than the record: it is what its papers say
+ * today, not what the release was drawn from, and deleting a discovery run would
+ * change it. Worth showing, not worth passing off as the record.
  */
-function drawnFrom(release: Pick<Release, "collections" | "collections_filtered">): string {
+function drawnFrom(
+  release: Pick<Release, "collections" | "collections_filtered" | "collections_recorded">,
+): string {
   const names = release.collections.map((entry) => entry.name).join(", ");
+  if (!release.collections_recorded) {
+    return names ? `From ${names} — worked out from its papers` : "No collection recorded";
+  }
   if (names && release.collections_filtered) return `From ${names}, and more you can’t read`;
   if (names) return `From ${names}`;
   if (release.collections_filtered) return "From collections you can’t read";
