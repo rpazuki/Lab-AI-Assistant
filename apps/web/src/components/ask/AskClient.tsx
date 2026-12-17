@@ -421,7 +421,7 @@ export function AskClient({ initialSessionId }: { initialSessionId?: string }) {
 
           <form
             onSubmit={onAsk}
-            className="sticky bottom-3 z-10 space-y-2 rounded-card border border-border bg-surface p-3 shadow-card"
+            className="sticky bottom-3 z-10 space-y-3 rounded-card border border-border bg-surface p-3 shadow-card"
           >
             <CollectionFilter collections={collections} value={scopeId} onChange={setScopeId} />
             <div className="flex items-end gap-2">

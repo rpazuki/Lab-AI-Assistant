@@ -5443,7 +5443,7 @@
     },
     "/api/v1/corpus-releases": {
       "get": {
-        "description": "Releases, newest first, a page at a time; every alias, whichever page.\n\nEach one names the collections it was drawn from, so a row says which\nliterature it covers rather than only ``corpus@2026.12.17``.",
+        "description": "Releases, newest first, a page at a time; every alias, whichever page.\n\nEach one names the collections it was drawn from, so a row says which\nliterature it covers rather than only ``corpus@2026.12.17``. So does every\nalias, which otherwise reads as a uuid \u2014 and the alias is the one that\nmatters most, because it is the release Ask is answering from right now.",
         "operationId": "list_releases_api_v1_corpus_releases_get",
         "parameters": [
           {

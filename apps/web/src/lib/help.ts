@@ -1157,7 +1157,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         id: "publishing",
         title: "Publishing and required benchmarks",
         about: [
-          "Publishing makes a release the one Ask and Analytics serve. It is offered once the release is approved, its gates pass and its index is ready.",
+          "Publishing makes a release the one Ask and Analytics serve. It is offered once the release is approved, its gates pass and its index is ready. **Serving aliases** names the release each alias points at, and the collections behind it, so you can see what Ask is answering from now and what it answered from before.",
           "If benchmarks are required for publishing (set on Evaluation), the release must have a passing run of each. An admin can publish anyway by giving a reason, which is recorded in the audit log.",
         ],
         howTos: [

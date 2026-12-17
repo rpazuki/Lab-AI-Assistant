@@ -916,7 +916,23 @@ export const correctionRate = () => request<Record<string, number>>("/reviews/co
 export const deleteRelease = (releaseId: string) =>
   request<void>(`/corpus-releases/${releaseId}`, { method: "DELETE" });
 
-export type ReleaseAlias = { alias: string; release_id: string | null; previous_release_id: string | null };
+/** An alias target by name: what the panel shows in place of a bare uuid. */
+export type ReleaseAliasTarget = {
+  id: string;
+  name: string;
+  semantic_version: string;
+  collections: { scope_version_id: string; name: string }[];
+  collections_filtered: boolean;
+};
+
+export type ReleaseAlias = {
+  alias: string;
+  release_id: string | null;
+  previous_release_id: string | null;
+  /** Null where the alias points at nothing, or at a release this reader lost. */
+  release: ReleaseAliasTarget | null;
+  previous_release: ReleaseAliasTarget | null;
+};
 
 /** Releases, newest first, one page at a time; every alias with each page. */
 export const listReleases = (options: PageRequest = {}) =>

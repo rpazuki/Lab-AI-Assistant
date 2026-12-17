@@ -223,4 +223,53 @@ describe("ReleasesClient", () => {
     // must not put the stronger claim in its mouth.
     expect(await screen.findByText("No collection recorded")).toBeInTheDocument();
   });
+
+  it("names the release an alias serves, and the collections behind it", async () => {
+    vi.mocked(api.listReleases).mockResolvedValue({
+      items: [APPROVED],
+      aliases: [
+        {
+          alias: "current",
+          release_id: "rel-1",
+          previous_release_id: "rel-0",
+          release: {
+            id: "rel-1",
+            name: "corpus",
+            semantic_version: "1.1.0",
+            collections: [YEASTS],
+            collections_filtered: false,
+          },
+          previous_release: {
+            id: "rel-0",
+            name: "corpus",
+            semantic_version: "1.0.0",
+            collections: [],
+            collections_filtered: false,
+          },
+        },
+      ],
+      next_cursor: null,
+      total: 1,
+    } as never);
+    render(<ReleasesClient />);
+    // It used to print the uuid the alias points at, which names nothing — and
+    // this is the release Ask is answering from, so it is the one worth naming.
+    expect(await screen.findByText("corpus@1.1.0")).toBeInTheDocument();
+    expect(screen.getByText("\u00b7 From Yarrowia lipolytica")).toBeInTheDocument();
+    expect(screen.getByText("(previously corpus@1.0.0)")).toBeInTheDocument();
+    expect(screen.queryByText(/rel-1/)).toBeNull();
+  });
+
+  it("says an alias points at nothing rather than leaving the line blank", async () => {
+    vi.mocked(api.listReleases).mockResolvedValue({
+      items: [APPROVED],
+      aliases: [
+        { alias: "current", release_id: null, previous_release_id: null, release: null, previous_release: null },
+      ],
+      next_cursor: null,
+      total: 1,
+    } as never);
+    render(<ReleasesClient />);
+    expect(await screen.findByText("unset")).toBeInTheDocument();
+  });
 });

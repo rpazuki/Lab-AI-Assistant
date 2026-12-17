@@ -53,8 +53,14 @@ export function CollectionFilter({
   onChange: (scopeId: string) => void;
 }) {
   if (collections.length === 0) return null;
+  // `block`, not the default inline. An inline label does not contain a `select`
+  // this tall: the select hangs about ten pixels below the label's own box, and
+  // a stack above measures its gap from the label, so what is left under the
+  // select is most of the gap short of what was asked for — it reads as the menu
+  // resting on whatever is below. A flex row (Search) blockifies its items
+  // anyway, which is why only the stack on Ask showed it.
   return (
-    <label className="space-y-1.5 text-sm">
+    <label className="block space-y-1.5 text-sm">
       <span className="block font-medium text-ink">Collection</span>
       <select
         className={selectClass}

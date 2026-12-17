@@ -18,6 +18,7 @@ import {
   releaseChanges,
   rollbackRelease,
   validateRelease,
+  type ReleaseAlias,
 } from "@/lib/api";
 import { useLiveRefresh } from "@/lib/useLiveRefresh";
 import { usePager } from "@/lib/usePager";
@@ -36,7 +37,7 @@ import type { Page, Release, ReleaseChangePaper, ReleaseChanges } from "@/types"
  * drafted before releases recorded this says nothing either way, and claiming
  * otherwise would put words in its mouth.
  */
-function drawnFrom(release: Release): string {
+function drawnFrom(release: Pick<Release, "collections" | "collections_filtered">): string {
   const names = release.collections.map((entry) => entry.name).join(", ");
   if (names && release.collections_filtered) return `From ${names}, and more you can’t read`;
   if (names) return `From ${names}`;
@@ -64,9 +65,7 @@ export function ReleasesClient() {
   const [page, setPage] = useState<Page<Release>>({ items: [], next_cursor: null, total: 0 });
   const releases = page.items;
   const pager = usePager(20);
-  const [aliases, setAliases] = useState<
-    { alias: string; release_id: string | null; previous_release_id: string | null }[]
-  >([]);
+  const [aliases, setAliases] = useState<ReleaseAlias[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [exported, setExported] = useState<{
     releaseId: string;
@@ -218,11 +217,24 @@ export function ReleasesClient() {
         ) : (
           <ul className="space-y-1.5 text-sm">
             {aliases.map((alias) => (
-              <li key={alias.alias} className="font-mono text-xs text-ink">
+              <li key={alias.alias} className="text-ink">
                 <span className="font-semibold text-heading">{alias.alias}</span> →{" "}
-                {alias.release_id ?? "unset"}
-                {alias.previous_release_id ? (
-                  <span className="text-muted"> (previous {alias.previous_release_id})</span>
+                {alias.release ? (
+                  <>
+                    <strong className="text-heading">
+                      {alias.release.name}@{alias.release.semantic_version}
+                    </strong>
+                    <span className="text-muted"> · {drawnFrom(alias.release)}</span>
+                  </>
+                ) : (
+                  <span className="text-muted">unset</span>
+                )}
+                {alias.previous_release ? (
+                  <span className="text-muted">
+                    {" "}
+                    (previously {alias.previous_release.name}@
+                    {alias.previous_release.semantic_version})
+                  </span>
                 ) : null}
               </li>
             ))}

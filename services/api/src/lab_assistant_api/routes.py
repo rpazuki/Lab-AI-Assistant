@@ -2918,7 +2918,9 @@ async def list_releases(
     """Releases, newest first, a page at a time; every alias, whichever page.
 
     Each one names the collections it was drawn from, so a row says which
-    literature it covers rather than only ``corpus@2026.12.17``.
+    literature it covers rather than only ``corpus@2026.12.17``. So does every
+    alias, which otherwise reads as a uuid — and the alias is the one that
+    matters most, because it is the release Ask is answering from right now.
     """
     async with container.context.uow_factory() as uow:
         releases = await uow.releases.list_releases(
@@ -2928,6 +2930,18 @@ async def list_releases(
         aliases = await uow.releases.list_aliases(actor.workspace_id)
         allowed = await reachable_scope_ids(uow, container.context, actor)
         scope_versions = await uow.configs.list_scope_versions(actor.workspace_id)
+        # Aliases come whole whichever page is asked for, so the release one
+        # points at need not be on this one — after a rollback it is deliberately
+        # an older release. Fetched by id rather than looked up in the page,
+        # because a page that happened to hold it would hide that.
+        known = {release.id: release for release in releases}
+        for alias in aliases:
+            for pointed_at in (alias.release_id, alias.previous_release_id):
+                if pointed_at is None or pointed_at in known:
+                    continue
+                found = await uow.releases.get(actor.workspace_id, pointed_at)
+                if found is not None:
+                    known[found.id] = found
     versions = {version.id: version for version in scope_versions}
     current_name: dict[UUID, str] = {}
     newest: dict[UUID, int] = {}
@@ -2936,11 +2950,25 @@ async def list_releases(
             newest[version.scope_id] = version.version
             current_name[version.scope_id] = version.name
     collections = {
-        release.id: _release_collections(
+        release_id: _release_collections(
             tuple(release.scope_version_ids), versions, current_name, allowed
         )
-        for release in releases
+        for release_id, release in known.items()
     }
+
+    def pointed_at(release_id: UUID | None) -> dict[str, Any] | None:
+        """An alias target by name, so the panel never shows a bare uuid."""
+        release = known.get(release_id) if release_id is not None else None
+        if release is None:
+            return None
+        return {
+            "id": str(release.id),
+            "name": release.name,
+            "semantic_version": release.semantic_version,
+            "collections": collections[release.id][0],
+            "collections_filtered": collections[release.id][1],
+        }
+
     return {
         "total": total,
         "next_cursor": _newest_cursor(releases, limit, lambda r: r.created_at, lambda r: r.id),
@@ -2969,6 +2997,8 @@ async def list_releases(
                 "previous_release_id": (
                     str(alias.previous_release_id) if alias.previous_release_id else None
                 ),
+                "release": pointed_at(alias.release_id),
+                "previous_release": pointed_at(alias.previous_release_id),
             }
             for alias in aliases
         ],

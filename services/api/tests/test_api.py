@@ -23,7 +23,7 @@ from lab_assistant.contracts.policy import (
     ResourceType,
     SubjectType,
 )
-from lab_assistant.domain.release import CorpusRelease
+from lab_assistant.domain.release import CorpusRelease, SearchAlias
 from lab_assistant.domain.scope import ApprovalState, RelevancePolicy, ScopeVersion
 from lab_assistant.domain.states import ReleaseState
 from lab_assistant.domain.workspace import Capability, Role
@@ -1607,13 +1607,17 @@ class TestReleasesNameTheirCollections:
         return UUID(entry["scope_id"]), UUID(entry["id"])
 
     @staticmethod
-    async def _release(api: dict[str, Any], scope_version_ids: tuple[UUID, ...]) -> UUID:
+    async def _release(
+        api: dict[str, Any],
+        scope_version_ids: tuple[UUID, ...],
+        semantic_version: str = "1.0.0",
+    ) -> UUID:
         context = api["harness"].context
         release = CorpusRelease(
             id=context.new_id(),
             workspace_id=api["workspace"].id,
             name="corpus",
-            semantic_version="1.0.0",
+            semantic_version=semantic_version,
             status=ReleaseState.DRAFT,
             scope_version_ids=scope_version_ids,
             created_at=context.now(),
@@ -1704,6 +1708,44 @@ class TestReleasesNameTheirCollections:
             ["Confidential partner programme"],
             False,
         )
+
+    async def test_an_alias_names_the_release_it_serves_and_its_collections(self, api) -> None:
+        """And does it for a release that is not on the page being read.
+
+        Aliases come back whole whichever page is asked for, and after a rollback
+        one points at an older release on purpose. Resolving it from the page
+        would print a uuid for exactly the release a reader most needs named:
+        the one Ask is answering from right now.
+        """
+        steward = await _login(api["client"], "steward@lab.invalid")
+        _scope_id, version_id = await self._scope(api, steward, "Yarrowia lipolytica")
+        served = await self._release(api, (version_id,), semantic_version="1.0.0")
+        for later in ("1.1.0", "1.2.0"):
+            await self._release(api, (), semantic_version=later)
+
+        context = api["harness"].context
+        async with context.uow_factory() as uow:
+            await uow.releases.upsert_alias(
+                SearchAlias(workspace_id=api["workspace"].id, alias="current", release_id=served)
+            )
+            await uow.commit()
+
+        body = (
+            await api["client"].get(
+                "/api/v1/corpus-releases", params={"limit": 1}, headers=_auth(steward)
+            )
+        ).json()
+        assert str(served) not in [item["id"] for item in body["items"]]
+
+        alias = body["aliases"][0]
+        assert alias["alias"] == "current"
+        assert alias["release"]["id"] == str(served)
+        assert alias["release"]["semantic_version"] == "1.0.0"
+        assert [entry["name"] for entry in alias["release"]["collections"]] == [
+            "Yarrowia lipolytica"
+        ]
+        # It has never been switched, so there is nothing it served before.
+        assert alias["previous_release"] is None
 
 
 class TestOpenApi:
