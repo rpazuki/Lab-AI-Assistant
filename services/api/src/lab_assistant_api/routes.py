@@ -41,6 +41,7 @@ from lab_assistant.application.bulk_review import (
 )
 from lab_assistant.application.chat import ChatService
 from lab_assistant.application.collection_progress import CollectionProgressService
+from lab_assistant.application.context import ActorContext
 from lab_assistant.application.datasheets import DatasheetService
 from lab_assistant.application.discovery import DiscoveryService
 from lab_assistant.application.export import ExportService
@@ -1022,6 +1023,28 @@ async def search_context(
 
 
 # ── collections: scope and discovery ────────────────────────────────────────
+
+
+def _builds_collections(actor: ActorContext) -> None:
+    """Refuse anyone who does not build collections.
+
+    A scope and its history are the curation record rather than the corpus: what
+    was looked for, each source's query in its own syntax, the rules that decided
+    a paper and the papers each decision touched. Whoever shapes a collection
+    (``manage_scope``) or searches with one (``run_discovery``) reads it, and
+    nobody else does — asking questions needs none of it, and a collection a
+    member holds no grant for should not even be a name to them.
+
+    Deliberately *not* narrowed to the collections the caller may reach. Reaching
+    a collection's papers is a separate grant (``application/scope_access.py``),
+    and a steward curates collections whose papers they may not read — that gap
+    is what stops a grant being something its holder can widen for themselves.
+    Narrowing here would hide from a steward the very collection they tend.
+    """
+    if not (actor.has(Capability.MANAGE_SCOPE) or actor.has(Capability.RUN_DISCOVERY)):
+        actor.require(Capability.MANAGE_SCOPE)
+
+
 @router.post(
     "/scopes",
     status_code=201,
@@ -1213,6 +1236,12 @@ async def scope_deletion_status(
 
 @router.get("/scopes")
 async def list_scopes(actor: CurrentActor, container: Container) -> dict[str, Any]:
+    """Every scope in the workspace, for the people who build collections.
+
+    Who those are, and why they are not the people who may reach the papers, is
+    in :func:`_builds_collections`.
+    """
+    _builds_collections(actor)
     async with container.context.uow_factory() as uow:
         scopes = await uow.configs.list_scope_versions(actor.workspace_id)
     return {
@@ -1919,7 +1948,12 @@ async def preview_scope_rules(
     Changes nothing. Candidates a person decided one by one, and merged records,
     are never changed and are counted apart. Candidates decided in bulk with a
     filter are re-screened only with ``include_filter_decisions``.
+
+    Asked of whoever may apply it, and nobody else: the preview reads the scope
+    and scores every candidate in the workspace, so it tells its caller what the
+    rules are and what the corpus holds.
     """
+    actor.require(Capability.DECIDE_IDENTITY)
     plan = await ScreeningService(container.context).plan(
         actor, scope_version_id, include_filter_decisions=include_filter_decisions
     )
@@ -1986,7 +2020,13 @@ async def review_history(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     after: Annotated[str | None, Query()] = None,
 ) -> dict[str, Any]:
-    """The collection's review steps, newest first, optionally under one scope version."""
+    """The collection's review steps, newest first, optionally under one scope version.
+
+    The same curation record as the scope list, and it carries more: every step
+    names its scope version and the papers that step touched. So it is read by
+    the same people (:func:`_builds_collections`).
+    """
+    _builds_collections(actor)
     steps, total, summaries, people = await ReviewHistoryService(container.context).page(
         actor,
         scope_version_id=scope_version_id,

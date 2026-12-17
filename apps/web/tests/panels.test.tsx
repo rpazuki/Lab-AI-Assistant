@@ -10,6 +10,16 @@ vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return {
     ...actual,
+    // The panel draws nothing for a member who does not build collections, so
+    // these tests are run as one who does.
+    getMe: vi.fn(async () => ({
+      user_id: "u1",
+      email: "steward@lab.invalid",
+      full_name: null,
+      workspace: { id: "w1", slug: "rlalab", name: "RLA Lab" },
+      role: "data_steward",
+      capabilities: ["manage_scope", "run_discovery"],
+    })),
     listScopes: vi.fn(async () => []),
     listDiscoveryRuns: vi.fn(),
   };

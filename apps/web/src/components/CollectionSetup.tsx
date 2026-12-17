@@ -31,6 +31,7 @@ import {
   deleteDiscoveryRun,
   deleteScopeDraft,
   freezeDiscovery,
+  getMe,
   retryDiscoverySource,
   listDiscoveryRuns,
   listScopes,
@@ -110,12 +111,33 @@ export function CollectionSetup({ onChanged }: { onChanged?: () => void }) {
   const [editing, setEditing] = useState<ScopeVersion | null>(null);
   /** What is open under each scope row: its read-only view, its rules, its history. */
   const [open, setOpen] = useState<{ id: string; what: "view" | "rules" | "history" | "access" | "delete" } | null>(null);
+  /**
+   * Whether this member builds collections, and so may read what a scope was
+   * looking for. `null` while asking, so the panel is never drawn and then taken
+   * away again.
+   *
+   * Collections is a shared page: it also opens for reviewers deciding identity
+   * conflicts and for whoever acquires papers, and neither reads a scope. The
+   * API refuses them, which is the control; this only keeps the panel from
+   * showing them a refusal they can do nothing about.
+   */
+  const [curates, setCurates] = useState<boolean | null>(null);
+  useEffect(() => {
+    getMe()
+      .then((me) =>
+        setCurates(me.capabilities.includes("manage_scope") || me.capabilities.includes("run_discovery")),
+      )
+      .catch(() => setCurates(false));
+  }, []);
 
   function toggle(scope: ScopeVersion, what: "view" | "rules" | "history" | "access" | "delete") {
     setOpen((current) => (current?.id === scope.id && current.what === what ? null : { id: scope.id, what }));
   }
 
   const refresh = useCallback(async () => {
+    // Not while that is still being asked: the panel is not on screen yet, and
+    // a request the server will refuse is worth nothing to anyone.
+    if (curates !== true) return;
     try {
       const [nextScopes, nextRuns] = await Promise.all([
         listScopes(),
@@ -127,7 +149,7 @@ export function CollectionSetup({ onChanged }: { onChanged?: () => void }) {
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "collection setup could not be loaded");
     }
-  }, [runPager.cursor, runPager.pageSize]);
+  }, [curates, runPager.cursor, runPager.pageSize]);
 
   const live = useLiveRefresh(refresh, { active: runs.some((run) => SEARCHING.has(run.status)) });
   const reload = live.refresh;
@@ -180,6 +202,9 @@ export function CollectionSetup({ onChanged }: { onChanged?: () => void }) {
       setError(caught instanceof Error ? caught.message : "the gate could not be checked");
     }
   }
+
+  // After every hook, so the panel may leave without changing what React tracks.
+  if (curates !== true) return null;
 
   return (
     <div className="space-y-4">

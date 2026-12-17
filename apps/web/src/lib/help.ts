@@ -476,7 +476,7 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         title: "Scopes",
         about: [
           "A scope says what a collection is for and where to search: a **Purpose** and **Intended uses** for the people who review and use it, **Screening rules** that decide candidates, and a query for each source (PubMed, Europe PMC, Crossref, OpenAlex, DataCite) in that source's own syntax. Purpose and intended uses are never read to decide a paper or to search a source: write what belongs and what does not in Purpose, for people. What is searched is each source's query; what is decided automatically is the screening rules.",
-          "A scope starts as a draft. Its gate checks that it is complete enough to run; once approved, discovery can search with it. Until then a draft can be corrected, saved as a new version, or deleted. Approved scopes cannot be changed: they are a record of exactly what was searched.",
+          "A scope starts as a draft. Its gate checks that it is complete enough to run; once approved, discovery can search with it. Until then a draft can be corrected, saved as a new version, or deleted. Approved scopes cannot be changed: they are a record of exactly what was searched. **Scopes** appears only to the people who build collections — data stewards, and anyone who runs discovery: a scope names what was looked for, which is a different thing from the papers it found, and reviewing duplicates or candidates on this page needs none of it.",
         ],
         howTos: [
           {

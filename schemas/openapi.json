@@ -12050,7 +12050,7 @@
     },
     "/api/v1/review/history": {
       "get": {
-        "description": "The collection's review steps, newest first, optionally under one scope version.",
+        "description": "The collection's review steps, newest first, optionally under one scope version.\n\nThe same curation record as the scope list, and it carries more: every step\nnames its scope version and the papers that step touched. So it is read by\nthe same people (:func:`_builds_collections`).",
         "operationId": "review_history_api_v1_review_history_get",
         "parameters": [
           {
@@ -12700,6 +12700,7 @@
     },
     "/api/v1/scopes": {
       "get": {
+        "description": "Every scope in the workspace, for the people who build collections.\n\nWho those are, and why they are not the people who may reach the papers, is\nin :func:`_builds_collections`.",
         "operationId": "list_scopes_api_v1_scopes_get",
         "parameters": [
           {
@@ -13647,7 +13648,7 @@
     },
     "/api/v1/scopes/{scope_version_id}/rules/preview": {
       "post": {
-        "description": "What applying this approved version's concepts and exclusion terms would change.\n\nChanges nothing. Candidates a person decided one by one, and merged records,\nare never changed and are counted apart. Candidates decided in bulk with a\nfilter are re-screened only with ``include_filter_decisions``.",
+        "description": "What applying this approved version's concepts and exclusion terms would change.\n\nChanges nothing. Candidates a person decided one by one, and merged records,\nare never changed and are counted apart. Candidates decided in bulk with a\nfilter are re-screened only with ``include_filter_decisions``.\n\nAsked of whoever may apply it, and nobody else: the preview reads the scope\nand scores every candidate in the workspace, so it tells its caller what the\nrules are and what the corpus holds.",
         "operationId": "preview_scope_rules_api_v1_scopes__scope_version_id__rules_preview_post",
         "parameters": [
           {

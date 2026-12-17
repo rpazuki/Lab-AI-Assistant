@@ -22,7 +22,7 @@ from lab_assistant.contracts.policy import (
     ResourceType,
     SubjectType,
 )
-from lab_assistant.domain.workspace import Role
+from lab_assistant.domain.workspace import Capability, Role
 from lab_assistant.testing import build_harness, fake_source, make_actor, record, source_page
 from lab_assistant_api.deps import ApiContainer
 from lab_assistant_api.main import create_app
@@ -747,6 +747,99 @@ class TestSessionsAndAsk:
 
 
 class TestCollections:
+    async def test_a_scope_is_read_by_whoever_builds_collections_and_nobody_else(self, api) -> None:
+        """A scope says what was looked *for*; only the corpus says what was found.
+
+        Nothing a researcher does needs a collection's purpose, its screening
+        rules or a source's query in that source's syntax, and a collection they
+        hold no grant for should not even be a name to them. Someone who runs
+        discovery picks a collection to run, so that capability opens the list
+        too, without the rest of curating.
+        """
+        steward = await _login(api["client"], "steward@lab.invalid")
+        created = await api["client"].post(
+            "/api/v1/scopes",
+            headers=_auth(steward),
+            json={
+                "name": "Confidential partner programme",
+                "scientific_objective": "Unpublished strain work",
+                "intended_uses": ["literature search"],
+                "concepts": ["lipid production"],
+                "connectors": [{"connector_id": "pubmed-fixture", "query": "partner strain query"}],
+            },
+        )
+        assert created.status_code == 201
+
+        researcher = await _login(api["client"], "researcher@lab.invalid")
+        refused = await api["client"].get("/api/v1/scopes", headers=_auth(researcher))
+        assert refused.status_code == 403
+        # Not merely absent from a list: the refusal carries none of it either.
+        assert "Confidential partner programme" not in refused.text
+        assert "partner strain query" not in refused.text
+
+        accounts = api["harness"].accounts
+        admin = make_actor(
+            user_id=api["steward"].id, workspace_id=api["workspace"].id, role=Role.ADMIN
+        )
+        runner = await accounts.create_user(email="runner@lab.invalid", password=PASSWORD)
+        await accounts.add_member(
+            admin,
+            user_id=runner.id,
+            role=Role.RESEARCHER,
+            extra_capabilities=frozenset({Capability.RUN_DISCOVERY}),
+        )
+        allowed = await api["client"].get(
+            "/api/v1/scopes",
+            headers=_auth(await _login(api["client"], "runner@lab.invalid")),
+        )
+        assert allowed.status_code == 200
+        assert [item["name"] for item in allowed.json()["items"]] == [
+            "Confidential partner programme"
+        ]
+
+    async def test_the_curation_record_is_shut_by_its_other_doors_too(self, api) -> None:
+        """The scope list is not the only way onto what a collection was for.
+
+        A review step names its scope version, what was decided and the papers
+        the decision touched; the rules preview reads the scope and scores every
+        candidate in the workspace. Shutting the scope list while either stayed
+        open would hand the same names, and the titles, over another URL.
+        """
+        steward = await _login(api["client"], "steward@lab.invalid")
+        created = await api["client"].post(
+            "/api/v1/scopes",
+            headers=_auth(steward),
+            json={
+                "name": "Confidential partner programme",
+                "scientific_objective": "Unpublished strain work",
+                "intended_uses": ["literature search"],
+                "concepts": ["lipid production"],
+                "connectors": [{"connector_id": "pubmed-fixture", "query": "partner strain query"}],
+            },
+        )
+        assert created.status_code == 201
+        scope_id = created.json()["id"]
+        await api["client"].post(f"/api/v1/scopes/{scope_id}/gate", headers=_auth(steward))
+        approved = await api["client"].post(
+            f"/api/v1/scopes/{scope_id}/approve", headers=_auth(steward)
+        )
+        assert approved.status_code == 200
+
+        # Approving is itself a step, so there is something behind the door.
+        mine = await api["client"].get("/api/v1/review/history", headers=_auth(steward))
+        assert mine.status_code == 200
+        assert "Confidential partner programme" in mine.text
+
+        researcher = await _login(api["client"], "researcher@lab.invalid")
+        theirs = await api["client"].get("/api/v1/review/history", headers=_auth(researcher))
+        assert theirs.status_code == 403
+        assert "Confidential partner programme" not in theirs.text
+
+        preview = await api["client"].post(
+            f"/api/v1/scopes/{scope_id}/rules/preview", headers=_auth(researcher)
+        )
+        assert preview.status_code == 403
+
     async def test_scope_create_gate_and_approve(self, api) -> None:
         token = await _login(api["client"], "steward@lab.invalid")
         created = await api["client"].post(

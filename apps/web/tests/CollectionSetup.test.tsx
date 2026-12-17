@@ -9,6 +9,14 @@ vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
   return {
     ...actual,
+    getMe: vi.fn(async () => ({
+      user_id: "u1",
+      email: "steward@lab.invalid",
+      full_name: null,
+      workspace: { id: "w1", slug: "rlalab", name: "RLA Lab" },
+      role: "data_steward",
+      capabilities: ["manage_scope", "run_discovery"],
+    })),
     listScopes: vi.fn(),
     listDiscoveryRuns: vi.fn(async () => ({ items: [], next_cursor: null, total: 0 })),
     createScope: vi.fn(async () => ({ id: "v2", version: 2, checksum: "c" })),
@@ -468,5 +476,47 @@ describe("CollectionSetup", () => {
     expect(api.listReviewHistory).toHaveBeenCalledWith(
       expect.objectContaining({ scope_version_id: "v1" }),
     );
+  });
+  it("is not drawn, and asks for nothing, for a member who does not curate", async () => {
+    // Collections is a shared page: a reviewer opens it to decide identity
+    // conflicts. A scope is the curation record — what was looked for, and each
+    // source's query — which the API refuses them, so the panel asks for
+    // nothing rather than showing a refusal they can do nothing about.
+    vi.mocked(api.getMe).mockResolvedValueOnce({
+      user_id: "u2",
+      email: "reviewer@lab.invalid",
+      full_name: null,
+      workspace: { id: "w1", slug: "rlalab", name: "RLA Lab" },
+      role: "reviewer",
+      capabilities: ["ask", "search", "decide_identity", "review_claims"],
+    });
+    vi.mocked(api.listScopes).mockResolvedValue([
+      scope({ name: "Confidential partner programme" }),
+    ]);
+    const { container } = render(<CollectionSetup />);
+    await waitFor(() => expect(api.getMe).toHaveBeenCalled());
+    await act(async () => {});
+
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByText("Confidential partner programme")).toBeNull();
+    expect(api.listScopes).not.toHaveBeenCalled();
+    expect(api.listDiscoveryRuns).not.toHaveBeenCalled();
+  });
+
+  it("is drawn for someone who runs discovery without curating scopes", async () => {
+    // Searching with a collection needs to see which collections there are, so
+    // either capability opens the panel; neither is a researcher's.
+    vi.mocked(api.getMe).mockResolvedValueOnce({
+      user_id: "u3",
+      email: "runner@lab.invalid",
+      full_name: null,
+      workspace: { id: "w1", slug: "rlalab", name: "RLA Lab" },
+      role: "discovery_runner",
+      capabilities: ["ask", "run_discovery"],
+    });
+    vi.mocked(api.listScopes).mockResolvedValue([scope()]);
+    render(<CollectionSetup />);
+
+    expect(await screen.findByText("Yarrowia lipolytica")).toBeInTheDocument();
   });
 });
